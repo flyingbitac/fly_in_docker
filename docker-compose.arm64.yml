@@ -1,50 +1,15 @@
 services:
-  deploy-arm64-v0.10:
+  deploy-arm64-v1.0:
     build:
       context: ./dockerfiles
-      dockerfile: Dockerfile.arm64.v0.10
+      dockerfile: Dockerfile.arm64.v1.0
       network: host
       platforms:
         - linux/arm64
       args:
-        http_proxy: ${http_proxy}
-        https_proxy: ${https_proxy}
-    image: deathhorn/onboard_env:deploy-arm64-v0.10
-
-    hostname: ${HOSTNAME}     # matches host's hostname
-    network_mode: "host"      # use host network
-    privileged: true          # equivalent to --privileged
-
-  deploy-arm64-v0.9:
-    build:
-      context: ./dockerfiles
-      dockerfile: Dockerfile.arm64.v0.9
-      network: host
-      platforms:
-        - linux/arm64
-      args:
-        http_proxy: ${http_proxy}
-        https_proxy: ${https_proxy}
-    image: deathhorn/onboard_env:deploy-arm64-v0.9
-    profiles: ["archived"]
-
-    hostname: ${HOSTNAME}     # matches host's hostname
-    network_mode: "host"      # use host network
-    privileged: true          # equivalent to --privileged
-
-  # ---- Older versions: not started by default ----
-  deploy-arm64-v0.5:
-    build:
-      context: ./dockerfiles
-      dockerfile: Dockerfile.arm64.v0.5
-      network: host
-      platforms:
-        - linux/arm64
-      args:
-        http_proxy: ${http_proxy}
-        https_proxy: ${https_proxy}
-    image: deathhorn/onboard_env:deploy-arm64-v0.5
-    profiles: ["archived"]
+        BUILD_HTTP_PROXY: ${http_proxy}
+        BUILD_HTTPS_PROXY: ${https_proxy}
+    image: deathhorn/onboard_env:deploy-arm64-v1.0
 
     hostname: ${HOSTNAME}     # matches host's hostname
     network_mode: "host"      # use host network

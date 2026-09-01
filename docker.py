@@ -42,10 +42,10 @@ class ContainerInterface:
         self.context_dir = repo_root.joinpath("resources")
         if self.arm64:
             self.composefile_dir = repo_root.joinpath("docker-compose.arm64.yml")
-            self.tag = "deploy-arm64-v0.10"
+            self.tag = "deploy-arm64-v1.0"
         else:
             self.composefile_dir = repo_root.joinpath("docker-compose.yml")
-            self.tag = "deploy-v0.10"
+            self.tag = "deploy-v1.0"
         self.repo_name_acr = "crpi-jq3nu6qbricb9zcb.cn-beijing.personal.cr.aliyuncs.com/zxh_in_bitac/drones"
         self.repo_name = "deathhorn/onboard_env"
         self.pull_from_acr = alibaba_acr
@@ -79,7 +79,7 @@ class ContainerInterface:
         else:
             return f"{self.repo_name}:{self.tag}"
 
-    def get_image_id(self) -> str:
+    def get_image_id(self, image_name: Optional[str] = None) -> str:
         """Get the image ID of the Docker image.
 
         Returns:
@@ -91,11 +91,12 @@ class ContainerInterface:
             text=True,
             check=False,
         ).stdout.strip()
+        target_name = image_name or self.image_name
         for line in result.splitlines():
             id, name = line.split(",")
-            if name == f"{self.repo_name}:{self.tag}" or name == f"{self.repo_name_acr}:{self.tag}":
+            if name == target_name:
                 return id
-        raise RuntimeError(f"Image not found. Please pull or build the image first.")
+        raise RuntimeError(f"Image '{target_name}' not found. Please pull or build the image first.")
 
     def add_custom_drone_model(
         self,
@@ -199,10 +200,8 @@ class ContainerInterface:
             text=True,
             check=False,
         ).stdout.strip()
-        image_name_docker_hub = f"{self.repo_name}:{self.tag}"
-        image_name_acr = f"{self.repo_name_acr}:{self.tag}"
         names = [line.strip() for line in result.splitlines()]
-        return (image_name_docker_hub in names) or (image_name_acr in names)
+        return self.image_name in names
 
     def get_resources(self):
         """
@@ -229,8 +228,14 @@ class ContainerInterface:
             "--build",
             "--no-start"
         ]
-        http_proxy, https_proxy = self.environ.get("http_proxy", ""), self.environ.get("https_proxy", "")
-        env = {**self.environ, "HOSTNAME": self.host_name}
+        http_proxy = self.environ.get("http_proxy") or self.environ.get("HTTP_PROXY", "")
+        https_proxy = self.environ.get("https_proxy") or self.environ.get("HTTPS_PROXY", "")
+        env = {
+            **self.environ,
+            "HOSTNAME": self.host_name,
+            "http_proxy": http_proxy,
+            "https_proxy": https_proxy,
+        }
         if len(http_proxy) > 0:
             print(f"[INFO] Using HTTP proxy {http_proxy} for building the image.")
         if len(https_proxy) > 0:
@@ -238,7 +243,9 @@ class ContainerInterface:
         if len(http_proxy) == 0 and len(https_proxy) == 0:
             print("[WARNING] No proxy environment variables found. Building without proxy. The build may stuck or fail if the network is restricted.")
         subprocess.run(command, check=True, cwd=Path(__file__).resolve().parent, env=env)
-        tag_command = ["docker", "tag", self.get_image_id(), f"{self.repo_name_acr}:{self.tag}"]
+        built_image_name = f"{self.repo_name}:{self.tag}"
+        self.image_id = self.get_image_id(built_image_name)
+        tag_command = ["docker", "tag", self.image_id, f"{self.repo_name_acr}:{self.tag}"]
         subprocess.run(tag_command, check=True)
 
     def pull(self):
@@ -247,8 +254,9 @@ class ContainerInterface:
             return
         command = ["docker", "pull", self.image_name]
         subprocess.run(command, check=True, capture_output=False, text=True)
+        self.image_id = self.get_image_id()
         if self.pull_from_acr:
-            tag_command = ["docker", "tag", self.get_image_id(), f"{self.repo_name}:{self.tag}"]
+            tag_command = ["docker", "tag", self.image_id, f"{self.repo_name}:{self.tag}"]
             subprocess.run(tag_command, check=True)
 
     def start(self):
@@ -395,7 +403,7 @@ def parse_cli_args() -> argparse.Namespace:
         default=os.getcwd(),
         help=("The directory to be mounted in the container. "),
     )
-    parent_parser.add_argument("-a", "--use_alibaba_acr", action="store_true", help="Whether to pull from Alibaba ACR service or docker hub.")
+    parent_parser.add_argument("-a", "--use_alibaba_acr", "--acr", action="store_true", help="Whether to pull from Alibaba ACR service or docker hub.")
     parent_parser.add_argument("--arm", action="store_true", help="Whether to build the arm64 version of the image.")
     parent_parser.add_argument("-c", "--custom_model_path", type=str, default=[], action="append", help="Path to a custom drone model directory.")
 

@@ -1,52 +1,16 @@
 services:
-  deploy-v0.10:
+  deploy-v1.0:
     build:
       context: ./dockerfiles
-      dockerfile: Dockerfile.v0.10
+      dockerfile: Dockerfile.v1.0
       network: host
       platforms:
         - linux/amd64
       args:
-        http_proxy: ${http_proxy}
-        https_proxy: ${https_proxy}
-    image: deathhorn/onboard_env:deploy-v0.10
+        HTTP_PROXY: ${http_proxy}
+        HTTPS_PROXY: ${https_proxy}
+    image: deathhorn/onboard_env:deploy-v1.0
 
     hostname: ${HOSTNAME}     # matches host's hostname
     network_mode: "host"      # use host network
     privileged: true          # equivalent to --privileged
-
-  deploy-v0.9:
-    build:
-      context: ./dockerfiles
-      dockerfile: Dockerfile.v0.9
-      network: host
-      platforms:
-        - linux/amd64
-      args:
-        http_proxy: ${http_proxy}
-        https_proxy: ${https_proxy}
-    image: deathhorn/onboard_env:deploy-v0.9
-    profiles: ["archived"]
-
-    hostname: ${HOSTNAME}     # matches host's hostname
-    network_mode: "host"      # use host network
-    privileged: true          # equivalent to --privileged
-
-  # ---- Older versions: not started by default ----
-  deploy-v0.5:
-    build:
-      context: ./dockerfiles
-      dockerfile: Dockerfile.v0.5
-      network: host
-      platforms:
-        - linux/amd64
-      args:
-        http_proxy: ${http_proxy}
-        https_proxy: ${https_proxy}
-    image: deathhorn/onboard_env:deploy-v0.5
-    profiles: ["archived"]
-
-    hostname: ${HOSTNAME}     # matches host's hostname
-    network_mode: "host"      # use host network
-    privileged: true          # equivalent to --privileged
-    
