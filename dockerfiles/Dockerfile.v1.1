@@ -259,6 +259,56 @@ RUN bash -lc 'source /root/ws/offboard_vrpn_pkgs/devel/setup.bash && \
         bash ./build.sh ROS1' && \
     echo "source /root/ws/livox_ws/devel/setup.bash" >> /root/.bashrc
 
+# Prebuild the pinned ROS Noetic Kalibr toolbox on top of the shared sensor
+# underlay. Calibration inputs and outputs remain runtime-mounted data.
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y \
+        autoconf \
+        automake \
+        doxygen \
+        ipython3 \
+        libblas-dev \
+        libboost-all-dev \
+        libeigen3-dev \
+        liblapack-dev \
+        libopencv-dev \
+        libpoco-dev \
+        libsuitesparse-dev \
+        libtbb-dev \
+        libv4l-dev \
+        python3-dev \
+        python3-igraph \
+        python3-matplotlib \
+        python3-osrf-pycommon \
+        python3-pyx \
+        python3-scipy \
+        python3-tk \
+        python3-wxgtk4.0 && \
+    rm -rf /var/lib/apt/lists/*
+
+ARG KALIBR_REF=1f60227442d25e36365ef5f72cd80b9666d73467
+
+ADD https://github.com/ethz-asl/kalibr/archive/${KALIBR_REF}.tar.gz /tmp/kalibr.tar.gz
+
+RUN set -eu; \
+    mkdir -p /root/ws/kalibr_ws/src/kalibr; \
+    tar -xzf /tmp/kalibr.tar.gz -C /root/ws/kalibr_ws/src/kalibr \
+        --strip-components=1; \
+    rm /tmp/kalibr.tar.gz; \
+    printf '%s\n' "${KALIBR_REF}" > /root/ws/kalibr_ws/src/kalibr/.kalibr-commit; \
+    sed -i '/INCLUDE(src\/autogen_test_files.cmake)/,+3d' \
+        /root/ws/kalibr_ws/src/kalibr/Schweizer-Messer/numpy_eigen/CMakeLists.txt; \
+    export CPATH="$(python3 -c 'import numpy; print(numpy.get_include())')${CPATH:+:${CPATH}}"; \
+    bash -lc 'source /root/ws/livox_ws/devel/setup.bash && \
+        cd /root/ws/kalibr_ws && \
+        catkin config --extend /root/ws/livox_ws/devel \
+            --cmake-args -DCMAKE_BUILD_TYPE=Release -DCATKIN_ENABLE_TESTING=OFF && \
+        catkin build -j$(nproc)'; \
+    test -x /root/ws/kalibr_ws/devel/lib/kalibr/kalibr_calibrate_cameras; \
+    test -x /root/ws/kalibr_ws/devel/lib/kalibr/kalibr_calibrate_imu_camera; \
+    echo "source /root/ws/kalibr_ws/devel/setup.bash" >> /root/.bashrc
+
+ENV KALIBR_MANUAL_FOCAL_LENGTH_INIT=1
+
 ARG HTTP_PROXY=""
 ARG HTTPS_PROXY=""
 
@@ -300,6 +350,7 @@ RUN python3 -m pip install --no-cache-dir -e \
 
 RUN test -x /root/ws/livox_ws/devel/lib/livox_ros_driver2/livox_ros_driver2_node && \
     test -e /root/ws/livox_ws/devel/lib/liblivox_laser_simulation.so && \
-    test -x /root/ws/offboard_vrpn_pkgs/devel/lib/ros_vrpn_client/ros_vrpn_client
+    test -x /root/ws/offboard_vrpn_pkgs/devel/lib/ros_vrpn_client/ros_vrpn_client && \
+    test -x /root/ws/kalibr_ws/devel/lib/kalibr/kalibr_calibrate_cameras
 
 ENTRYPOINT ["bash", "-c", "service ssh restart && exec bash"]

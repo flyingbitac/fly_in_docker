@@ -43,9 +43,10 @@ python fly_in_docker/docker.py start --image-version v1.1 \
   -d /path/to/your/workspace
 ```
 
-v1.1 prebuilds Livox SDK/ROS drivers and VRPN as one underlay. VINS-Fusion
-and FAST-LIO are intentionally supplied and built by the mounted deploy
-workspace instead of being frozen into the image.
+v1.1 prebuilds Livox SDK/ROS drivers and VRPN as an underlay. The amd64 image
+also prebuilds the pinned ROS Noetic Kalibr toolbox; Kalibr is intentionally
+omitted from arm64. VINS-Fusion and FAST-LIO are supplied and built by the
+mounted deploy workspace instead of being frozen into the image.
 
 Work with the container:
 ```bash
@@ -147,6 +148,9 @@ roslaunch px4 mavros_posix_sitl.launch vehicle:=custom_model_1
 
 ### OptiTrack Motion Capture Support
 - [vrpn packages](https://github.com/flyingbitac/offboard_vrpn_pkgs) prebuilt
+
+### Sensor Calibration Support
+- [Kalibr](https://github.com/ethz-asl/kalibr) prebuilt in amd64 v1.1 only
 
 ### Neural Network Inference Support
 - pytorch 2.4.1-cpu
