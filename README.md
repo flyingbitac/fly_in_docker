@@ -35,6 +35,18 @@ python fly_in_docker/docker.py pull
 python fly_in_docker/docker.py build
 ```
 
+v1.0 remains the default. Select the standalone v1.1 definition explicitly:
+
+```bash
+python fly_in_docker/docker.py build --image-version v1.1
+python fly_in_docker/docker.py start --image-version v1.1 \
+  -d /path/to/your/workspace
+```
+
+v1.1 prebuilds Livox SDK/ROS drivers and VRPN as one underlay. VINS-Fusion
+and FAST-LIO are intentionally supplied and built by the mounted deploy
+workspace instead of being frozen into the image.
+
 Work with the container:
 ```bash
 # start the container
@@ -59,7 +71,7 @@ http_proxy=http://<proxy_address>:<proxy_port> python fly_in_docker/docker.py bu
 https_proxy=http://<proxy_address>:<proxy_port> python fly_in_docker/docker.py build
 ```
 
-### Use prebuilt packages
+### Use prebuilt packages (v1.0)
 #### VINS-Fusion
 ```bash
 source ~/ws/vins/devel/setup.bash
@@ -74,7 +86,7 @@ Before using Fast-LIO2, please modify the IP, subnet mask, and gateway of the **
 Then run:
 ```bash
 source ~/ws/livox_ws/devel/setup.bash
-roslaunch fast_lio2 hardware_lidar_imu.launch ip:=192.168.1.1xx
+roslaunch fast_lio hardware_lidar_imu.launch ip:=192.168.1.1xx
 ```
 #### SITL with gazebo and PX4 (for x64 image only)
 ```bash
