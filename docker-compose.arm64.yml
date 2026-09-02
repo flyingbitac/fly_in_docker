@@ -1,15 +1,15 @@
 services:
-  deploy-arm64-v1.0:
+  deploy-arm64-v1.1:
     build:
       context: ./dockerfiles
-      dockerfile: Dockerfile.arm64.v1.0
+      dockerfile: Dockerfile.arm64.v1.1
       network: host
       platforms:
         - linux/arm64
       args:
         BUILD_HTTP_PROXY: ${http_proxy}
         BUILD_HTTPS_PROXY: ${https_proxy}
-    image: deathhorn/onboard_env:deploy-arm64-v1.0
+    image: deathhorn/onboard_env:deploy-arm64-v1.1
 
     hostname: ${HOSTNAME}     # matches host's hostname
     network_mode: "host"      # use host network

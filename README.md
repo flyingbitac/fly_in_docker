@@ -35,11 +35,11 @@ python fly_in_docker/docker.py pull
 python fly_in_docker/docker.py build
 ```
 
-v1.0 remains the default. Select the standalone v1.1 definition explicitly:
+The utility directly manages the standalone v1.1 definition:
 
 ```bash
-python fly_in_docker/docker.py build --image-version v1.1
-python fly_in_docker/docker.py start --image-version v1.1 \
+python fly_in_docker/docker.py build
+python fly_in_docker/docker.py start \
   -d /path/to/your/workspace
 ```
 
@@ -72,10 +72,10 @@ http_proxy=http://<proxy_address>:<proxy_port> python fly_in_docker/docker.py bu
 https_proxy=http://<proxy_address>:<proxy_port> python fly_in_docker/docker.py build
 ```
 
-### Use prebuilt packages (v1.0)
+### Use source-built localization packages (v1.1)
 #### VINS-Fusion
 ```bash
-source ~/ws/vins/devel/setup.bash
+source ~/ws/workspace/devel/setup.bash
 roslaunch vins up.launch
 ```
 #### Fast-LIO2
@@ -86,7 +86,7 @@ Before using Fast-LIO2, please modify the IP, subnet mask, and gateway of the **
 
 Then run:
 ```bash
-source ~/ws/livox_ws/devel/setup.bash
+source ~/ws/workspace/devel/setup.bash
 roslaunch fast_lio hardware_lidar_imu.launch ip:=192.168.1.1xx
 ```
 #### SITL with gazebo and PX4 (for x64 image only)

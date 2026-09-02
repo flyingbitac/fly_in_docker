@@ -27,44 +27,27 @@ from utils import (
 class ContainerInterface:
     """A helper class for managing Isaac Lab containers."""
 
-    supported_image_versions = ("v1.0", "v1.1")
-
     def __init__(
         self,
         work_dir: Path,
         custom_model_paths: List[str],
         alibaba_acr: bool,
         arm: bool,
-        image_version: str = "v1.0",
         workspace_target: str = "/root/ws/workspace"
     ):
-        if image_version not in self.supported_image_versions:
-            raise ValueError(
-                f"Unsupported image version '{image_version}'. "
-                f"Choose one of {self.supported_image_versions}."
-            )
         self.arm64 = arm or (get_architecture() in ["aarch64", "arm64"])
-        self.image_version = image_version
         self.work_dir = work_dir.resolve().expanduser()
         # set the context directory
         repo_root = Path(__file__).resolve().parent
         self.context_dir = repo_root.joinpath("resources")
         if self.arm64:
-            compose_name = (
+            self.composefile_dir = repo_root.joinpath(
                 "docker-compose.arm64.yml"
-                if image_version == "v1.0"
-                else f"docker-compose.arm64.{image_version}.yml"
             )
-            self.composefile_dir = repo_root.joinpath(compose_name)
-            self.tag = f"deploy-arm64-{image_version}"
+            self.tag = "deploy-arm64-v1.1"
         else:
-            compose_name = (
-                "docker-compose.yml"
-                if image_version == "v1.0"
-                else f"docker-compose.{image_version}.yml"
-            )
-            self.composefile_dir = repo_root.joinpath(compose_name)
-            self.tag = f"deploy-{image_version}"
+            self.composefile_dir = repo_root.joinpath("docker-compose.yml")
+            self.tag = "deploy-v1.1"
         self.repo_name_acr = "crpi-jq3nu6qbricb9zcb.cn-beijing.personal.cr.aliyuncs.com/zxh_in_bitac/drones"
         self.repo_name = "deathhorn/onboard_env"
         self.pull_from_acr = alibaba_acr
@@ -412,7 +395,6 @@ def parse_cli_args() -> argparse.Namespace:
         dir=os.getcwd(),
         use_alibaba_acr=False,
         arm=False,
-        image_version="v1.0",
         custom_model_path=[],
     )
 
@@ -425,12 +407,6 @@ def parse_cli_args() -> argparse.Namespace:
     )
     parent_parser.add_argument("-a", "--use_alibaba_acr", "--acr", action="store_true", help="Whether to pull from Alibaba ACR service or docker hub.")
     parent_parser.add_argument("--arm", action="store_true", help="Whether to build the arm64 version of the image.")
-    parent_parser.add_argument(
-        "--image-version",
-        choices=ContainerInterface.supported_image_versions,
-        default="v1.0",
-        help="Image version to build, pull, or run. Defaults to v1.0.",
-    )
     parent_parser.add_argument("-c", "--custom_model_path", type=str, default=[], action="append", help="Path to a custom drone model directory.")
 
     # Actual command definition begins here
@@ -458,7 +434,6 @@ def main(args: argparse.Namespace):
         custom_model_paths=args.custom_model_path,
         alibaba_acr=args.use_alibaba_acr,
         arm=args.arm,
-        image_version=args.image_version,
     )
 
     if args.command is None:

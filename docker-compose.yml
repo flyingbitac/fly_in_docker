@@ -1,15 +1,15 @@
 services:
-  deploy-v1.0:
+  deploy-v1.1:
     build:
       context: ./dockerfiles
-      dockerfile: Dockerfile.v1.0
+      dockerfile: Dockerfile.v1.1
       network: host
       platforms:
         - linux/amd64
       args:
         HTTP_PROXY: ${http_proxy}
         HTTPS_PROXY: ${https_proxy}
-    image: deathhorn/onboard_env:deploy-v1.0
+    image: deathhorn/onboard_env:deploy-v1.1
 
     hostname: ${HOSTNAME}     # matches host's hostname
     network_mode: "host"      # use host network
