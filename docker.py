@@ -46,10 +46,32 @@ class ContainerInterface:
             self.composefile_dir = repo_root.joinpath(
                 "docker-compose.arm64.yml"
             )
+            if gpu:
+                print(
+                    "[WARNING] --gpu requested, but there is no arm64 GPU "
+                    "image variant. Using deploy-arm64-v1.1 without GPU "
+                    "passthrough."
+                )
+                self.use_gpu = False
             self.tag = "deploy-arm64-v1.1"
         else:
             self.composefile_dir = repo_root.joinpath("docker-compose.yml")
-            self.tag = "deploy-v1.2-gpu"
+            if gpu:
+                if (
+                    shutil.which("nvidia-smi") is None
+                    or shutil.which("nvidia-container-cli") is None
+                ):
+                    print(
+                        "[WARNING] --gpu requested, but the NVIDIA driver or "
+                        "container toolkit was not detected on the host. "
+                        "Using deploy-v1.1 without GPU passthrough."
+                    )
+                    self.use_gpu = False
+                    self.tag = "deploy-v1.1"
+                else:
+                    self.tag = "deploy-v1.1-gpu"
+            else:
+                self.tag = "deploy-v1.1"
         self.repo_name_acr = "crpi-jq3nu6qbricb9zcb.cn-beijing.personal.cr.aliyuncs.com/zxh_in_bitac/drones"
         self.repo_name = "deathhorn/onboard_env"
         self.pull_from_acr = alibaba_acr
@@ -247,10 +269,16 @@ class ContainerInterface:
         if len(http_proxy) == 0 and len(https_proxy) == 0:
             print("[WARNING] No proxy environment variables found. Building without proxy. The build may stuck or fail if the network is restricted.")
         subprocess.run(command, check=True, cwd=Path(__file__).resolve().parent, env=env)
-        built_image_name = f"{self.repo_name}:{self.tag}"
-        self.image_id = self.get_image_id(built_image_name)
-        tag_command = ["docker", "tag", self.image_id, f"{self.repo_name_acr}:{self.tag}"]
-        subprocess.run(tag_command, check=True)
+        # The amd64 compose file builds both the base and the GPU image.
+        if self.arm64:
+            tags = ["deploy-arm64-v1.1"]
+        else:
+            tags = ["deploy-v1.1", "deploy-v1.1-gpu"]
+        for t in tags:
+            built_image_name = f"{self.repo_name}:{t}"
+            self.image_id = self.get_image_id(built_image_name)
+            tag_command = ["docker", "tag", self.image_id, f"{self.repo_name_acr}:{t}"]
+            subprocess.run(tag_command, check=True)
 
     def pull(self):
         if self.does_image_exist():
@@ -279,20 +307,8 @@ class ContainerInterface:
             for model_path in self.custom_model_paths:
                 self.add_custom_drone_model(model_path)
 
-            # expose the host NVIDIA GPU when requested and available
-            gpu_args = []
-            if self.use_gpu:
-                if (
-                    shutil.which("nvidia-smi") is None
-                    or shutil.which("nvidia-container-cli") is None
-                ):
-                    print(
-                        "[WARNING] --gpu requested, but the NVIDIA driver or "
-                        "container toolkit was not detected on the host. "
-                        "Starting the container without GPU passthrough."
-                    )
-                else:
-                    gpu_args = ["--gpus", "all"]
+            # expose the host NVIDIA GPU when the GPU image was selected
+            gpu_args = ["--gpus", "all"] if self.use_gpu else []
 
             # start the container
             command = [
@@ -425,7 +441,7 @@ def parse_cli_args() -> argparse.Namespace:
     )
     parent_parser.add_argument("-a", "--use_alibaba_acr", "--acr", action="store_true", help="Whether to pull from Alibaba ACR service or docker hub.")
     parent_parser.add_argument("--arm", action="store_true", help="Whether to build the arm64 version of the image.")
-    parent_parser.add_argument("--gpu", action="store_true", help="Expose the host NVIDIA GPU to the container (requires the nvidia container toolkit).")
+    parent_parser.add_argument("--gpu", action="store_true", help="Use the deploy-v1.1-gpu image variant and expose the host NVIDIA GPU (requires the nvidia container toolkit; falls back to deploy-v1.1 with a warning when unavailable).")
     parent_parser.add_argument("-c", "--custom_model_path", type=str, default=[], action="append", help="Path to a custom drone model directory.")
 
     # Actual command definition begins here

@@ -1,0 +1,79 @@
+# ============================================================
+# deploy-v1.1-gpu: GPU / Flightmare runtime on top of deploy-v1.1
+# ============================================================
+# Delta over deploy-v1.1 (amd64): CUDA 11.8 toolkit without the kernel
+# driver (the host driver is injected with `docker run --gpus all`), the
+# flightlib build/runtime deps, the baked Flightmare Unity renderer plus
+# Xvfb, and the gym/sb3 data-collection runtime. Selected by
+# `docker.py start --gpu`.
+FROM deathhorn/onboard_env:deploy-v1.1
+
+ARG HTTP_PROXY=""
+ARG HTTPS_PROXY=""
+
+# CUDA 11.8 toolkit + flightlib build/runtime dependencies. nvcc 11.8
+# covers the compute_75/89 architectures flightlib compiles for.
+RUN http_proxy=$HTTP_PROXY https_proxy=$HTTPS_PROXY wget -q \
+        https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2004/x86_64/cuda-keyring_1.0-1_all.deb \
+        -O /tmp/cuda-keyring.deb && \
+    dpkg -i /tmp/cuda-keyring.deb && \
+    rm /tmp/cuda-keyring.deb && \
+    apt-retry update && \
+    DEBIAN_FRONTEND=noninteractive apt-retry install -y --no-install-recommends \
+        cuda-toolkit-11-8 \
+        ccache \
+        cpufrequtils \
+        libgl1-mesa-glx \
+        libompl-dev \
+        libzmqpp-dev && \
+    ln -sfn /usr/local/cuda-11.8 /usr/local/cuda && \
+    rm -rf /var/lib/apt/lists/*
+
+ENV CUDA_HOME=/usr/local/cuda
+ENV PATH=/usr/local/cuda/bin:${PATH}
+ENV LD_LIBRARY_PATH=/usr/local/cuda/lib64
+
+# Flightmare Unity standalone renderer + Xvfb for headless rendering, and
+# the FlightEnvVec collection runtime. gym 0.21.0's sdist metadata is
+# rejected by pip>=24.1 and new setuptools, so pin the old toolchain first
+# (same recipe as the fm-gcopter YOPO image).
+ADD flightmare_standalone.tar /root/ws/flightmare/
+
+RUN mv /root/ws/flightmare/20201127 /root/ws/flightmare/RPG_Flightmare && \
+    chmod +x /root/ws/flightmare/RPG_Flightmare/flightmare.x86_64 && \
+    apt-retry update && \
+    apt-retry install -y --no-install-recommends xvfb && \
+    rm -rf /var/lib/apt/lists/* && \
+    pip install -q -i https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple \
+        "pip==23.3.2" "setuptools==65.5.0" "wheel==0.38.4" && \
+    pip install -q -i https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple \
+        "gym==0.21.0" "stable-baselines3==1.5.0" && \
+    python3 -m pip cache purge
+
+# FLIGHTMARE_PATH convention for a mounted fm-gcopter-dataset workspace,
+# with an automatic fallback to the image-baked renderer when the mounted
+# worktree does not carry the (gitignored) Unity standalone.
+RUN cat <<'EOF' >> /root/.bashrc
+if [ -d /root/workspace/YOPO ]; then
+  export FLIGHTMARE_PATH=/root/workspace/YOPO
+elif [ -d /root/ws/workspace/YOPO ]; then
+  export FLIGHTMARE_PATH=/root/ws/workspace/YOPO
+fi
+if [ -n "${FLIGHTMARE_PATH}" ]; then
+  export PYTHONPATH="${FLIGHTMARE_PATH}:${FLIGHTMARE_PATH}/flightlib/build:${PYTHONPATH}"
+fi
+if [ -n "${FLIGHTMARE_PATH}" ] && \
+   [ ! -e "${FLIGHTMARE_PATH}/flightrender/RPG_Flightmare/flightmare.x86_64" ] && \
+   [ -x /root/ws/flightmare/RPG_Flightmare/flightmare.x86_64 ]; then
+  ln -sfn /root/ws/flightmare/RPG_Flightmare \
+      "${FLIGHTMARE_PATH}/flightrender/RPG_Flightmare"
+fi
+EOF
+
+RUN python3 -c "import torch, onnxruntime, gym, stable_baselines3; print('gym', gym.__version__, 'sb3', stable_baselines3.__version__)" && \
+    /usr/local/cuda/bin/nvcc --version && \
+    command -v Xvfb && \
+    test -x /root/ws/flightmare/RPG_Flightmare/flightmare.x86_64 && \
+    test -d /root/ws/flightmare/RPG_Flightmare/flightmare_Data && \
+    test -x /root/ws/kalibr_ws/devel/lib/allan_variance_ros/allan_variance && \
+    test -x /root/ws/kalibr_ws/devel/lib/imu_utils/imu_an

@@ -7,17 +7,23 @@ ARG MESA_REF=mesa-24.2.8
 
 ENV RKGPU_MESA_PREFIX=/opt/rkgpu-mesa
 
-# Setup ROS sources and keys.
+# Setup apt mirrors and sources. The build proxy intermittently 502s on
+# the official Ubuntu mirrors, so apt is pinned to TUNA and every later apt
+# step goes through a retry helper.
 RUN rm /etc/apt/sources.list.d/ros* && \
-    apt-get update && \
-    apt-get install -y curl && \
+    sed -i 's|http://ports.ubuntu.com/ubuntu-ports|http://mirrors.tuna.tsinghua.edu.cn/ubuntu-ports|g; s|http://archive.ubuntu.com|http://mirrors.tuna.tsinghua.edu.cn|g; s|http://security.ubuntu.com|http://mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list && \
+    echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/99retries && \
+    printf '#!/bin/bash\nset -e\nfor i in 1 2 3 4 5 6 7 8; do apt-get "$@" && exit 0 || sleep 15; done\nexit 1\n' > /usr/local/bin/apt-retry && \
+    chmod +x /usr/local/bin/apt-retry && \
+    apt-retry update && \
+    apt-retry install -y curl && \
     curl -s https://raw.githubusercontent.com/ros/rosdistro/master/ros.asc | apt-key add - && \
     sh -c 'echo "deb http://packages.ros.org/ros/ubuntu $(lsb_release -sc) main" > /etc/apt/sources.list.d/ros-latest.list' && \
     rm -rf /var/lib/apt/lists/*
 
 # Allow SSH access.
-RUN apt-get update && \
-    apt-get install -y passwd openssl openssh-server && \
+RUN apt-retry update && \
+    apt-retry install -y passwd openssl openssh-server && \
     rm -rf /var/lib/apt/lists/*
 
 RUN echo 'root:letmein' | chpasswd && \
@@ -26,7 +32,7 @@ RUN echo 'root:letmein' | chpasswd && \
     echo "PermitRootLogin yes" >> /etc/ssh/sshd_config
 
 # Install MAVROS and common build/runtime dependencies.
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y \
+RUN apt-retry update && DEBIAN_FRONTEND=noninteractive apt-retry install -y \
         ros-noetic-mavros \
         ros-noetic-mavros-extras \
         ros-noetic-mavros-msgs \
@@ -58,8 +64,8 @@ RUN mkdir -p /etc/apt/keyrings && \
         gpg --dearmor | tee /etc/apt/keyrings/librealsenseai.gpg > /dev/null && \
     echo "deb [signed-by=/etc/apt/keyrings/librealsenseai.gpg] https://librealsense.realsenseai.com/Debian/apt-repo `lsb_release -cs` main" | \
         tee /etc/apt/sources.list.d/librealsense.list && \
-    apt-get update && \
-    apt-get install -y \
+    apt-retry update && \
+    apt-retry install -y \
         usbutils \
         librealsense2-utils \
         librealsense2-dev \
@@ -68,8 +74,9 @@ RUN mkdir -p /etc/apt/keyrings && \
         ros-noetic-usb-cam \
         screen && \
     rm -rf /var/lib/apt/lists/* && \
-    pip install pyrealsense2 && \
-    python3 -m pip install -U pip && \
+    # pin to the last release with Python 3.8 aarch64 wheels (2.56+ dropped cp38)
+    pip install -i https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple pyrealsense2==2.55.1.6486 && \
+    python3 -m pip install -U pip -i https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple && \
     python3 -m pip cache purge
 
 # Install Realsense udev rules for host-side deployment.
@@ -83,7 +90,7 @@ RUN mkdir -p /etc/udev/rules.d/ && \
     rm /lib/udev/rules.d/60-librealsense2-udev-rules.rules
 
 # Install inference and YOPO dependencies.
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y \
+RUN apt-retry update && DEBIAN_FRONTEND=noninteractive apt-retry install -y \
         python3-h5py && \
     rm -rf /var/lib/apt/lists/* && \
     pip install -q torch==2.4.1 torchvision==0.19.1 torchaudio==2.4.1 \
@@ -114,7 +121,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y \
     python3 -m pip cache purge
 
 # Install text editors, planner dependencies, and VINS build dependencies.
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y \
+RUN apt-retry update && DEBIAN_FRONTEND=noninteractive apt-retry install -y \
         libarmadillo-dev \
         vim \
         nano \
@@ -217,12 +224,12 @@ RUN set -eu; \
     cmake --build . --target install
 
 # Build Focal-compatible Panfrost/Panthor userspace for Mali-G610.
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+RUN apt-retry update && DEBIAN_FRONTEND=noninteractive apt-retry install -y --no-install-recommends \
         bison flex libexpat1-dev libudev-dev libx11-xcb-dev libxcb-dri3-dev \
         libxcb-present-dev libxcb-randr0-dev libxcb-shm0-dev libxcb-sync-dev \
         libxext-dev libxfixes-dev libxshmfence-dev libxxf86vm-dev libzstd-dev \
         pkg-config python3-mako python3-yaml wayland-protocols && \
-    python3 -m pip install --no-cache-dir meson==1.4.2 ninja==1.11.1.1 && \
+    python3 -m pip install --no-cache-dir -i https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple meson==1.4.2 ninja==1.11.1.1 && \
     rm -rf /var/lib/apt/lists/*
 
 RUN set -eu; \
@@ -281,11 +288,89 @@ ENV CMAKE_LIBRARY_PATH=${RKGPU_MESA_PREFIX}/lib/aarch64-linux-gnu:${RKGPU_MESA_P
 RUN HDF5_DIR=/usr/lib/aarch64-linux-gnu/hdf5/serial \
     HDF5_MPI=OFF \
     pip install --no-cache-dir --force-reinstall --no-deps --no-binary=h5py \
+        -i https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple \
         h5py==3.11.0 && \
     python3 -c 'import h5py; assert h5py.get_config().mpi is False'
 
+# Prebuild the pinned ROS Noetic Kalibr toolbox on top of the shared sensor
+# underlay, together with imu_utils (Allan variance) and allan_variance_ros
+# for IMU intrinsic calibration. Calibration inputs and outputs remain
+# runtime-mounted data.
+RUN apt-retry update && DEBIAN_FRONTEND=noninteractive apt-retry install -y \
+        autoconf \
+        automake \
+        doxygen \
+        ipython3 \
+        libblas-dev \
+        libboost-all-dev \
+        libopencv-dev \
+        libpoco-dev \
+        libtbb-dev \
+        libv4l-dev \
+        libyaml-cpp-dev \
+        python3-dev \
+        python3-igraph \
+        python3-matplotlib \
+        python3-osrf-pycommon \
+        python3-pyx \
+        python3-scipy \
+        python3-tk \
+        python3-wxgtk4.0 \
+        ros-noetic-tf2-ros && \
+    rm -rf /var/lib/apt/lists/*
+
+ARG KALIBR_REF=1f60227442d25e36365ef5f72cd80b9666d73467
+# Self-contained imu_utils master that no longer requires code_utils. The
+# companion patch adapts it to the Ceres 2.0.0rc1 shipped by the VINS
+# section (C++14 build + DynamicAutoDiffCostFunction instead of the static
+# AutoDiff path that 2.0.0rc1 cannot compile).
+ARG IMU_UTILS_REF=f8a770cc81f8c86e93ee3c94518d2456dc722ad3
+# Noetic-compatible allan_variance_ros fork.
+ARG ALLAN_VARIANCE_ROS_REF=1d54b602ee7f2ba0427865d63afe4945d913ed24
+
+ADD https://github.com/ethz-asl/kalibr/archive/${KALIBR_REF}.tar.gz /tmp/kalibr.tar.gz
+COPY imu_utils_ceres2.patch /tmp/imu_utils_ceres2.patch
+
+RUN set -eu; \
+    mkdir -p /root/ws/kalibr_ws/src/kalibr \
+        /root/ws/kalibr_ws/src/imu_utils \
+        /root/ws/kalibr_ws/src/allan_variance_ros; \
+    tar -xzf /tmp/kalibr.tar.gz -C /root/ws/kalibr_ws/src/kalibr \
+        --strip-components=1; \
+    rm /tmp/kalibr.tar.gz; \
+    printf '%s\n' "${KALIBR_REF}" > /root/ws/kalibr_ws/src/kalibr/.kalibr-commit; \
+    git config --global http.proxy "${BUILD_HTTP_PROXY}"; \
+    git config --global https.proxy "${BUILD_HTTPS_PROXY}"; \
+    git clone https://github.com/gaowenliang/imu_utils.git \
+        /root/ws/kalibr_ws/src/imu_utils; \
+    git -C /root/ws/kalibr_ws/src/imu_utils checkout ${IMU_UTILS_REF}; \
+    git -C /root/ws/kalibr_ws/src/imu_utils apply /tmp/imu_utils_ceres2.patch; \
+    git clone https://github.com/ori-drs/allan_variance_ros.git \
+        /root/ws/kalibr_ws/src/allan_variance_ros; \
+    git -C /root/ws/kalibr_ws/src/allan_variance_ros checkout ${ALLAN_VARIANCE_ROS_REF}; \
+    git config --global --unset-all http.proxy; \
+    git config --global --unset-all https.proxy; \
+    sed -i '/INCLUDE(src\/autogen_test_files.cmake)/,+3d' \
+        /root/ws/kalibr_ws/src/kalibr/Schweizer-Messer/numpy_eigen/CMakeLists.txt; \
+    export CPATH="$(python3 -c 'import numpy; print(numpy.get_include())')${CPATH:+:${CPATH}}"; \
+    bash -lc 'source /root/ws/livox_ws/devel/setup.bash && \
+        cd /root/ws/kalibr_ws && \
+        catkin config --extend /root/ws/livox_ws/devel \
+            --cmake-args -DCMAKE_BUILD_TYPE=Release -DCATKIN_ENABLE_TESTING=OFF && \
+        catkin build -j$(nproc)'; \
+    test -x /root/ws/kalibr_ws/devel/lib/kalibr/kalibr_calibrate_cameras; \
+    test -x /root/ws/kalibr_ws/devel/lib/kalibr/kalibr_calibrate_imu_camera; \
+    test -x /root/ws/kalibr_ws/devel/lib/imu_utils/imu_an; \
+    test -x /root/ws/kalibr_ws/devel/lib/allan_variance_ros/allan_variance; \
+    echo "source /root/ws/kalibr_ws/devel/setup.bash" >> /root/.bashrc
+
+ENV KALIBR_MANUAL_FOCAL_LENGTH_INIT=1
+
 RUN test -x /root/ws/livox_ws/devel/lib/livox_ros_driver2/livox_ros_driver2_node && \
-    test -x /root/ws/offboard_vrpn_pkgs/devel/lib/ros_vrpn_client/ros_vrpn_client
+    test -x /root/ws/offboard_vrpn_pkgs/devel/lib/ros_vrpn_client/ros_vrpn_client && \
+    test -x /root/ws/kalibr_ws/devel/lib/kalibr/kalibr_calibrate_cameras && \
+    test -x /root/ws/kalibr_ws/devel/lib/imu_utils/imu_an && \
+    test -x /root/ws/kalibr_ws/devel/lib/allan_variance_ros/allan_variance
 
 WORKDIR /root/ws/
 

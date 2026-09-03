@@ -35,24 +35,28 @@ python fly_in_docker/docker.py pull
 python fly_in_docker/docker.py build
 ```
 
-The utility directly manages the standalone image definitions (amd64 v1.2-gpu,
-arm64 v1.1):
+The utility directly manages the standalone image definitions (amd64
+v1.1, amd64 v1.1-gpu, arm64 v1.1):
 
 ```bash
-python fly_in_docker/docker.py build
+python fly_in_docker/docker.py build   # builds all variants
 python fly_in_docker/docker.py start \
-  -d /path/to/your/workspace
+  -d /path/to/your/workspace           # uses deploy-v1.1
+python fly_in_docker/docker.py start --gpu \
+  -d /path/to/your/workspace           # uses deploy-v1.1-gpu (requires the
+                                       # NVIDIA container toolkit; warns and
+                                       # falls back to deploy-v1.1 otherwise)
 ```
 
-Both versions prebuild Livox SDK/ROS drivers and VRPN as an underlay. The
-amd64 image additionally prebuilds the pinned ROS Noetic Kalibr toolbox
-together with imu_utils (IMU intrinsic calibration), and ships a Flightmare
-data-collection runtime: CUDA 11.8 toolkit without the kernel driver (the
-host GPU is used via `--gpus all`), the flightlib build dependencies, and the
-`FLIGHTMARE_PATH` convention for a mounted fm-gcopter-dataset workspace.
-Kalibr and imu_utils are intentionally omitted from arm64. VINS-Fusion and
-FAST-LIO are supplied and built by the mounted deploy workspace instead of
-being frozen into the image.
+All variants prebuild Livox SDK/ROS drivers and VRPN as an underlay, plus
+the pinned ROS Noetic Kalibr toolbox together with imu_utils and
+allan_variance_ros (IMU intrinsic calibration). The amd64 v1.1-gpu variant
+is a thin layer on top of v1.1 that adds a Flightmare data-collection
+runtime: CUDA 11.8 toolkit without the kernel driver (the host GPU is used
+via `--gpus all`), the flightlib build dependencies, the baked Unity
+renderer plus Xvfb, and the `FLIGHTMARE_PATH` convention for a mounted
+fm-gcopter-dataset workspace. VINS-Fusion and FAST-LIO are supplied and
+built by the mounted deploy workspace instead of being frozen into the image.
 
 Work with the container:
 ```bash
@@ -156,7 +160,7 @@ roslaunch px4 mavros_posix_sitl.launch vehicle:=custom_model_1
 - [vrpn packages](https://github.com/flyingbitac/offboard_vrpn_pkgs) prebuilt
 
 ### Sensor Calibration Support
-- [Kalibr](https://github.com/ethz-asl/kalibr) and [imu_utils](https://github.com/gaowenliang/imu_utils) prebuilt in amd64 v1.2-gpu only
+- [Kalibr](https://github.com/ethz-asl/kalibr), [imu_utils](https://github.com/gaowenliang/imu_utils) and [allan_variance_ros](https://github.com/ori-drs/allan_variance_ros) prebuilt
 
 ### Neural Network Inference Support
 - pytorch 2.4.1-cpu
