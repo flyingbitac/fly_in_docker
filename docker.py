@@ -33,9 +33,11 @@ class ContainerInterface:
         custom_model_paths: List[str],
         alibaba_acr: bool,
         arm: bool,
-        workspace_target: str = "/root/ws/workspace"
+        workspace_target: str = "/root/ws/workspace",
+        gpu: bool = False
     ):
         self.arm64 = arm or (get_architecture() in ["aarch64", "arm64"])
+        self.use_gpu = gpu
         self.work_dir = work_dir.resolve().expanduser()
         # set the context directory
         repo_root = Path(__file__).resolve().parent
@@ -47,7 +49,7 @@ class ContainerInterface:
             self.tag = "deploy-arm64-v1.1"
         else:
             self.composefile_dir = repo_root.joinpath("docker-compose.yml")
-            self.tag = "deploy-v1.1"
+            self.tag = "deploy-v1.2-gpu"
         self.repo_name_acr = "crpi-jq3nu6qbricb9zcb.cn-beijing.personal.cr.aliyuncs.com/zxh_in_bitac/drones"
         self.repo_name = "deathhorn/onboard_env"
         self.pull_from_acr = alibaba_acr
@@ -277,6 +279,21 @@ class ContainerInterface:
             for model_path in self.custom_model_paths:
                 self.add_custom_drone_model(model_path)
 
+            # expose the host NVIDIA GPU when requested and available
+            gpu_args = []
+            if self.use_gpu:
+                if (
+                    shutil.which("nvidia-smi") is None
+                    or shutil.which("nvidia-container-cli") is None
+                ):
+                    print(
+                        "[WARNING] --gpu requested, but the NVIDIA driver or "
+                        "container toolkit was not detected on the host. "
+                        "Starting the container without GPU passthrough."
+                    )
+                else:
+                    gpu_args = ["--gpus", "all"]
+
             # start the container
             command = [
                 "docker",
@@ -295,6 +312,7 @@ class ContainerInterface:
                 f"--env=GAZEBO_MASTER_URI=http://{self.host_name}:{gazebo_port}", # there must be no trailing slash here
                 "--privileged", # for USB ports access
                 "--network=host",
+                *gpu_args,
                 self.image_id,
             ]
             subprocess.run(command, check=False)
@@ -407,6 +425,7 @@ def parse_cli_args() -> argparse.Namespace:
     )
     parent_parser.add_argument("-a", "--use_alibaba_acr", "--acr", action="store_true", help="Whether to pull from Alibaba ACR service or docker hub.")
     parent_parser.add_argument("--arm", action="store_true", help="Whether to build the arm64 version of the image.")
+    parent_parser.add_argument("--gpu", action="store_true", help="Expose the host NVIDIA GPU to the container (requires the nvidia container toolkit).")
     parent_parser.add_argument("-c", "--custom_model_path", type=str, default=[], action="append", help="Path to a custom drone model directory.")
 
     # Actual command definition begins here
@@ -434,6 +453,7 @@ def main(args: argparse.Namespace):
         custom_model_paths=args.custom_model_path,
         alibaba_acr=args.use_alibaba_acr,
         arm=args.arm,
+        gpu=args.gpu,
     )
 
     if args.command is None:

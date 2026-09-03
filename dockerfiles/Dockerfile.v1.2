@@ -1,0 +1,450 @@
+FROM docker.m.daocloud.io/osrf/ros:noetic-desktop-full@sha256:7dbfb9576d8e6d226c31e06129a82aaab8702695f38eca2116918cb9b9308797
+
+ARG HTTP_PROXY=""
+ARG HTTPS_PROXY=""
+
+# Setup apt mirrors and sources. The build proxy intermittently 502s on
+# the official Ubuntu mirrors, so apt is pinned to TUNA and every later apt
+# step goes through a retry helper.
+RUN rm /etc/apt/sources.list.d/ros* && \
+    sed -i 's|http://archive.ubuntu.com|http://mirrors.tuna.tsinghua.edu.cn|g; s|http://security.ubuntu.com|http://mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list && \
+    echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/99retries && \
+    printf '#!/bin/bash\nset -e\nfor i in 1 2 3 4 5 6 7 8; do apt-get "$@" && exit 0 || sleep 15; done\nexit 1\n' > /usr/local/bin/apt-retry && \
+    chmod +x /usr/local/bin/apt-retry && \
+    apt-retry update && \
+    apt-retry install -y curl && \
+    curl -s https://raw.githubusercontent.com/ros/rosdistro/master/ros.asc | sudo apt-key add - && \
+    sh -c 'echo "deb http://packages.ros.org/ros/ubuntu $(lsb_release -sc) main" > /etc/apt/sources.list.d/ros-latest.list' && \
+    rm -rf /var/lib/apt/lists/*
+
+# allow ssh access
+RUN apt-retry update && \
+    apt-retry install -y \
+        passwd \
+        openssl \
+        openssh-server && \
+    rm -rf /var/lib/apt/lists/*
+
+RUN echo 'root:letmein' | chpasswd && \
+    echo "Port 2222" >> /etc/ssh/sshd_config && \
+    echo "PasswordAuthentication yes" >> /etc/ssh/sshd_config && \
+    echo "PermitRootLogin yes" >> /etc/ssh/sshd_config
+
+# install MAVROS and dependencies
+RUN apt-retry update && \
+    apt-retry install -y \
+        ros-noetic-mavros \
+        ros-noetic-mavros-extras \
+        ros-noetic-mavros-msgs \
+        ros-noetic-cv-bridge \
+        build-essential \
+        python3-pip \
+        python3-catkin-tools \
+        python3-rosinstall-generator \
+        git \
+        # for realsense installation
+        curl \
+        # for ifconfig
+        net-tools \
+        wget \
+        apt-transport-https && \
+    rm -rf /var/lib/apt/lists/*
+
+RUN mkdir -p /root/ws
+
+# install geographiclib datasets
+RUN http_proxy=$HTTP_PROXY https_proxy=$HTTPS_PROXY wget https://raw.githubusercontent.com/mavlink/mavros/master/mavros/scripts/install_geographiclib_datasets.sh -O /root/ws/install_geographiclib_datasets.sh && \
+    http_proxy=$HTTP_PROXY https_proxy=$HTTPS_PROXY bash /root/ws/install_geographiclib_datasets.sh && \
+    rm /root/ws/install_geographiclib_datasets.sh
+
+# install PX4-Autopilot
+RUN git config --global http.proxy "${HTTP_PROXY}" && \
+    git config --global https.proxy "${HTTPS_PROXY}" && \
+    git clone https://github.com/PX4/PX4-Autopilot.git --recursive -b v1.15.4 /root/ws/PX4-Autopilot && \
+    git config --global --unset http.proxy && \
+    git config --global --unset https.proxy
+
+RUN pip config set global.index-url https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple && \
+    # lxml 6.x still declares py3.8 support but ships no cp38 wheels, so the
+    # unpinned ubuntu.sh requirements would fall back to a source build and
+    # fail; pin the last line with cp38 wheels beforehand.
+    pip install -q lxml==5.3.2 && \
+    bash /root/ws/PX4-Autopilot/Tools/setup/ubuntu.sh --no-nuttx && \
+    rm -rf /var/lib/apt/lists/* && \
+    pip config unset global.index-url && \
+    pip install -U pip -i https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple && \
+    python3 -m pip cache purge
+
+WORKDIR /root/ws/PX4-Autopilot
+
+# prebuild for gazebo simulation
+RUN http_proxy=$HTTP_PROXY https_proxy=$HTTPS_PROXY DONT_RUN=1 make px4_sitl_default gazebo-classic
+
+WORKDIR /root/ws/
+
+RUN echo "source /opt/ros/noetic/setup.bash" >> /root/.bashrc
+
+ENV PX4_PATH=/root/ws/PX4-Autopilot
+
+# install Realsense SDK and ROS wrapper
+RUN mkdir -p /etc/apt/keyrings && \
+    curl -sSf https://librealsense.realsenseai.com/Debian/librealsenseai.asc | \
+        gpg --dearmor | tee /etc/apt/keyrings/librealsenseai.gpg > /dev/null && \
+    echo "deb [signed-by=/etc/apt/keyrings/librealsenseai.gpg] https://librealsense.realsenseai.com/Debian/apt-repo `lsb_release -cs` main" | tee /etc/apt/sources.list.d/librealsense.list && \
+    apt-retry update && \
+    apt-retry install -y \
+        # for lsusb
+        usbutils \
+        librealsense2-dkms \
+        librealsense2-utils \
+        librealsense2-dev \
+        librealsense2-dbg \
+        ros-noetic-realsense2-camera && \
+    rm -rf /var/lib/apt/lists/* && \
+    pip install -q -i https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple pyrealsense2 && \
+    python3 -m pip cache purge
+
+# following https://github.com/IntelRealSense/realsense-ros/issues/1408
+# and https://github.com/IntelRealSense/realsense-ros/issues/2450#issuecomment-1943006000
+RUN mkdir -p /etc/udev/rules.d/ && \
+    http_proxy=$HTTP_PROXY https_proxy=$HTTPS_PROXY wget \
+        https://raw.githubusercontent.com/IntelRealSense/librealsense/refs/tags/v2.56.5/config/99-realsense-libusb.rules \
+        -O /etc/udev/rules.d/99-realsense-libusb.rules && \
+    http_proxy=$HTTP_PROXY https_proxy=$HTTPS_PROXY wget \
+        https://raw.githubusercontent.com/IntelRealSense/librealsense/refs/tags/v2.56.5/config/99-realsense-d4xx-mipi-dfu.rules \
+        -O /etc/udev/rules.d/99-realsense-d4xx-mipi-dfu.rules && \
+    rm /lib/udev/rules.d/60-librealsense2-udev-rules.rules
+
+# install dependencies for inference. CPU builds, as in v1.1: GPU
+# acceleration inside the container is limited to Flightmare rendering (via
+# the host driver); PyTorch/ONNXRuntime stay CPU-only because the system
+# Python is pinned to 3.8 by ROS Noetic and Blackwell GPUs require
+# torch>=2.7 (Python>=3.9). The wheels are fetched directly (no proxy) to
+# dodge intermittent proxy SSL failures on download.pytorch.org; the
+# remaining packages come from the TUNA PyPI mirror.
+RUN set -eux; cd /tmp && \
+    http_proxy= https_proxy= HTTP_PROXY= HTTPS_PROXY= wget -q \
+        https://download.pytorch.org/whl/cpu/torch-2.4.1%2Bcpu-cp38-cp38-linux_x86_64.whl \
+        https://download.pytorch.org/whl/cpu/torchvision-0.19.1%2Bcpu-cp38-cp38-linux_x86_64.whl \
+        https://download.pytorch.org/whl/cpu/torchaudio-2.4.1%2Bcpu-cp38-cp38-linux_x86_64.whl && \
+    pip install -q -i https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple \
+        torch-2.4.1+cpu-cp38-cp38-linux_x86_64.whl \
+        torchvision-0.19.1+cpu-cp38-cp38-linux_x86_64.whl \
+        torchaudio-2.4.1+cpu-cp38-cp38-linux_x86_64.whl && \
+    rm -f /tmp/torch-*.whl /tmp/torchvision-*.whl /tmp/torchaudio-*.whl && \
+    pip install -q -U -i https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple \
+        onnxruntime \
+        line_profiler \
+        flatbuffers \
+        packaging \
+        protobuf \
+        sympy \
+        matplotlib \
+        opencv-python && \
+    python3 -m pip cache purge
+
+# install casadi
+RUN pip install -q -i https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple casadi==3.7.0 && \
+    python3 -m pip cache purge
+
+# install acados: https://docs.acados.org/installation/index.html#linux-mac, https://docs.acados.org/python_interface/index.html#installation
+RUN git config --global http.proxy "${HTTP_PROXY}" && \
+    git config --global https.proxy "${HTTPS_PROXY}" && \
+    git clone https://github.com/acados/acados.git --recursive -b v0.5.0 /root/ws/acados && \
+    git config --global --unset http.proxy && \
+    git config --global --unset https.proxy
+
+RUN mkdir -p /root/ws/acados/build && \
+    cd /root/ws/acados/build && \
+    cmake -DACADOS_WITH_QPOASES=ON .. && \
+    make install -j8 && \
+    python3 -m pip install -q -i https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple setuptools==75.3.2 importlib-metadata==8.5.0 setuptools_scm && \
+    pip install -e /root/ws/acados/interfaces/acados_template -q -i https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple && \
+    python3 -m pip cache purge && \
+    echo "export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:\"/root/ws/acados/lib\"" >> /root/.bashrc && \
+    echo "export ACADOS_SOURCE_DIR=\"/root/ws/acados/\"" >> /root/.bashrc && \
+    wget https://github.com/acados/tera_renderer/releases/download/v0.0.34/t_renderer-v0.0.34-linux -O /root/ws/acados/bin/t_renderer
+
+RUN chmod +x /root/ws/acados/bin/t_renderer
+
+# prebuild the vrpn packages for optitrack
+RUN git config --global http.proxy "${HTTP_PROXY}" && \
+    git config --global https.proxy "${HTTPS_PROXY}" && \
+    git clone https://github.com/flyingbitac/offboard_vrpn_pkgs.git --recursive /root/ws/offboard_vrpn_pkgs/src && \
+    git config --global --unset http.proxy && \
+    git config --global --unset https.proxy
+
+WORKDIR /root/ws/offboard_vrpn_pkgs
+
+# install dependencies for vrpn packages and build the workspace
+# netbase is required for vrpn
+RUN apt-retry update && \
+    apt-retry install -y libtool netbase && \
+    rm -rf /var/lib/apt/lists/* && \
+    catkin config --extend /opt/ros/noetic && \
+    cd /root/ws/offboard_vrpn_pkgs && \
+    http_proxy=$HTTP_PROXY https_proxy=$HTTPS_PROXY catkin build && \
+    echo "source /root/ws/offboard_vrpn_pkgs/devel/setup.bash" >> /root/.bashrc
+
+WORKDIR /root/ws/
+
+# prebuild the glog and Ceres runtime dependencies for deploy-side VINS-Fusion
+RUN git config --global http.proxy "${HTTP_PROXY}" && \
+    git config --global https.proxy "${HTTPS_PROXY}" && \
+    git clone https://github.com/flyingbitac/vins.git /root/ws/vins && \
+    rm -rf /root/ws/vins/src/ && \
+    git config --global --unset http.proxy && \
+    git config --global --unset https.proxy
+
+WORKDIR /root/ws/vins
+
+RUN cd /root/ws/vins/glog/ && \
+    chmod +x ./autogen.sh && chmod +x ./configure && \
+    ./autogen.sh && ./configure && \
+    make -j$(nproc) && make install && \
+    apt-retry update && \
+    apt-retry install liblapack-dev libsuitesparse-dev libgflags-dev libgoogle-glog-dev libgtest-dev -y && \
+    cd /root/ws/vins/ceres-solver-2.0.0rc1/ && \
+    mkdir build && cd build && \
+    cmake .. && make -j$(nproc) && make install && \
+    apt-retry install ros-noetic-ddynamic-reconfigure && \
+    rm -rf /var/lib/apt/lists/*
+
+WORKDIR /root/ws/
+
+ARG HTTP_PROXY=""
+ARG HTTPS_PROXY=""
+
+WORKDIR /root/ws/
+
+# install text editors and a dependency of ego-planner
+# ros-noetic-pybind11-catkin: dependency of tmpc
+# SUPER dependencies: https://github.com/hku-mars/SUPER#21-installation
+RUN apt-retry update && \
+    apt-retry install -y \
+        libarmadillo-dev \
+        vim \
+        nano \
+        ros-noetic-pybind11-catkin \
+        ros-noetic-timed-roslaunch \
+        libglfw3-dev libglew-dev libncurses5-dev libncursesw5-dev libeigen3-dev && \
+    ln -s /usr/include/eigen3/Eigen /usr/include/Eigen && \
+    apt-retry install -y \
+        ros-noetic-mavros* \
+        ros-noetic-pcl* \
+        ros-noetic-rosfmt \
+        libdw-dev && \
+    rm -rf /var/lib/apt/lists/*
+
+# install dependencies of YOPO: https://github.com/TJU-Aerial-Robotics/YOPO/blob/YOPO-Simple/YOPO/requirements.txt
+RUN pip install --ignore-installed -i https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple \
+        open3d==0.19.0 \
+        ruamel-yaml==0.17.21 \
+        tensorboard==2.14.0 \
+        tensorboardX \
+        rich==14.0.0 \
+        scikit-build==0.18.1 \
+        h5py && \
+    python3 -m pip cache purge
+
+# video recording dependency
+RUN pip install imageio[ffmpeg,pyav] -i https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple && \
+    python3 -m pip cache purge
+
+# install Livox SDK2
+RUN mkdir -p /root/ws/livox_ws && \
+    cd /root/ws/livox_ws && \
+    git config --global http.proxy "${HTTP_PROXY}" && \
+    git config --global https.proxy "${HTTPS_PROXY}" && \
+    git clone https://github.com/Livox-SDK/Livox-SDK2.git && \
+    git config --global --unset http.proxy && \
+    git config --global --unset https.proxy
+
+RUN cd /root/ws/livox_ws/Livox-SDK2/ && \
+    mkdir build && \
+    cd /root/ws/livox_ws/Livox-SDK2/build && \
+    cmake .. && make -j && \
+    make install
+
+# prebuild livox_ros_driver2 and livox_laser_simulation as a shared ROS underlay
+RUN cd /root/ws/livox_ws && \
+    mkdir -p /root/ws/livox_ws/src && \
+    cd /root/ws/livox_ws/src && \
+    git config --global http.proxy "${HTTP_PROXY}" && \
+    git config --global https.proxy "${HTTPS_PROXY}" && \
+    git clone https://github.com/flyingbitac/livox_ros_driver2.git && \
+    git clone https://github.com/flyingbitac/livox_laser_simulation.git -b Custom && \
+    git config --global --unset http.proxy && \
+    git config --global --unset https.proxy
+
+RUN bash -lc 'source /root/ws/offboard_vrpn_pkgs/devel/setup.bash && \
+        cd /root/ws/livox_ws && \
+        catkin config --extend /root/ws/offboard_vrpn_pkgs/devel && \
+        cd /root/ws/livox_ws/src/livox_ros_driver2 && \
+        bash ./build.sh ROS1' && \
+    echo "source /root/ws/livox_ws/devel/setup.bash" >> /root/.bashrc
+
+# Prebuild the pinned ROS Noetic Kalibr toolbox on top of the shared sensor
+# underlay, together with imu_utils for IMU intrinsic calibration (Allan
+# variance). Calibration inputs and outputs remain runtime-mounted data.
+RUN apt-retry update && DEBIAN_FRONTEND=noninteractive apt-retry install -y \
+        autoconf \
+        automake \
+        doxygen \
+        ipython3 \
+        libblas-dev \
+        libboost-all-dev \
+        libeigen3-dev \
+        liblapack-dev \
+        libopencv-dev \
+        libpoco-dev \
+        libsuitesparse-dev \
+        libtbb-dev \
+        libv4l-dev \
+        python3-dev \
+        python3-igraph \
+        python3-matplotlib \
+        python3-osrf-pycommon \
+        python3-pyx \
+        python3-scipy \
+        python3-tk \
+        python3-wxgtk4.0 && \
+    rm -rf /var/lib/apt/lists/*
+
+ARG KALIBR_REF=1f60227442d25e36365ef5f72cd80b9666d73467
+# Self-contained imu_utils master that no longer requires code_utils. The
+# companion patch adapts it to the Ceres 2.0.0rc1 shipped by the VINS
+# section (C++14 build + DynamicAutoDiffCostFunction instead of the static
+# AutoDiff path that 2.0.0rc1 cannot compile).
+ARG IMU_UTILS_REF=f8a770cc81f8c86e93ee3c94518d2456dc722ad3
+
+ADD https://github.com/ethz-asl/kalibr/archive/${KALIBR_REF}.tar.gz /tmp/kalibr.tar.gz
+COPY imu_utils_ceres2.patch /tmp/imu_utils_ceres2.patch
+
+RUN set -eu; \
+    mkdir -p /root/ws/kalibr_ws/src/kalibr /root/ws/kalibr_ws/src/imu_utils; \
+    tar -xzf /tmp/kalibr.tar.gz -C /root/ws/kalibr_ws/src/kalibr \
+        --strip-components=1; \
+    rm /tmp/kalibr.tar.gz; \
+    printf '%s\n' "${KALIBR_REF}" > /root/ws/kalibr_ws/src/kalibr/.kalibr-commit; \
+    git config --global http.proxy "${HTTP_PROXY}"; \
+    git config --global https.proxy "${HTTPS_PROXY}"; \
+    git clone https://github.com/gaowenliang/imu_utils.git \
+        /root/ws/kalibr_ws/src/imu_utils; \
+    git -C /root/ws/kalibr_ws/src/imu_utils checkout ${IMU_UTILS_REF}; \
+    git -C /root/ws/kalibr_ws/src/imu_utils apply /tmp/imu_utils_ceres2.patch; \
+    git config --global --unset http.proxy; \
+    git config --global --unset https.proxy; \
+    sed -i '/INCLUDE(src\/autogen_test_files.cmake)/,+3d' \
+        /root/ws/kalibr_ws/src/kalibr/Schweizer-Messer/numpy_eigen/CMakeLists.txt; \
+    export CPATH="$(python3 -c 'import numpy; print(numpy.get_include())')${CPATH:+:${CPATH}}"; \
+    bash -lc 'source /root/ws/livox_ws/devel/setup.bash && \
+        cd /root/ws/kalibr_ws && \
+        catkin config --extend /root/ws/livox_ws/devel \
+            --cmake-args -DCMAKE_BUILD_TYPE=Release -DCATKIN_ENABLE_TESTING=OFF && \
+        catkin build -j$(nproc)'; \
+    test -x /root/ws/kalibr_ws/devel/lib/kalibr/kalibr_calibrate_cameras; \
+    test -x /root/ws/kalibr_ws/devel/lib/kalibr/kalibr_calibrate_imu_camera; \
+    test -x /root/ws/kalibr_ws/devel/lib/imu_utils/imu_an; \
+    echo "source /root/ws/kalibr_ws/devel/setup.bash" >> /root/.bashrc
+
+ENV KALIBR_MANUAL_FOCAL_LENGTH_INIT=1
+
+ARG HTTP_PROXY=""
+ARG HTTPS_PROXY=""
+
+WORKDIR /root/ws/
+
+# ============================================================
+# v1.2 additions (amd64 only): Flightmare data collection
+# ============================================================
+# Supports the fm-gcopter-dataset collection pipeline that generates
+# FlowPilot training data (collect_gcopter_trajs.py and friends). The YOPO
+# algorithm itself is NOT installed; the mounted workspace provides the
+# flightlib source, which is compiled in-container. The Unity renderer
+# needs a host GPU: start the container with `--gpus all`.
+
+# Install the CUDA 11.8 toolkit (compiler + dev libraries) without the
+# NVIDIA kernel driver; the host driver is injected at runtime with
+# `docker run --gpus all`. flightlib requires CUDA unconditionally at
+# configure time and compiles for compute_75/89, both covered by 11.8.
+# Also add the flightlib build/runtime dependencies that v1.1 does not
+# ship (verified against the v1.1 image): ccache, cpufrequtils,
+# libgl1-mesa-glx, libompl-dev (gcopter_planner RRT*), libzmqpp-dev.
+RUN http_proxy=$HTTP_PROXY https_proxy=$HTTPS_PROXY wget -q \
+        https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2004/x86_64/cuda-keyring_1.0-1_all.deb \
+        -O /tmp/cuda-keyring.deb && \
+    dpkg -i /tmp/cuda-keyring.deb && \
+    rm /tmp/cuda-keyring.deb && \
+    apt-retry update && \
+    DEBIAN_FRONTEND=noninteractive apt-retry install -y --no-install-recommends \
+        cuda-toolkit-11-8 \
+        ccache \
+        cpufrequtils \
+        libgl1-mesa-glx \
+        libompl-dev \
+        libzmqpp-dev && \
+    ln -sfn /usr/local/cuda-11.8 /usr/local/cuda && \
+    rm -rf /var/lib/apt/lists/*
+
+ENV CUDA_HOME=/usr/local/cuda
+ENV PATH=/usr/local/cuda/bin:${PATH}
+ENV LD_LIBRARY_PATH=/usr/local/cuda/lib64
+
+# Flightmare/YOPO workspace is mounted at runtime, not baked into the
+# image. The collection scripts locate it via FLIGHTMARE_PATH.
+RUN cat <<'EOF' >> /root/.bashrc
+if [ -d /root/workspace/YOPO ]; then
+  export FLIGHTMARE_PATH=/root/workspace/YOPO
+elif [ -d /root/ws/workspace/YOPO ]; then
+  export FLIGHTMARE_PATH=/root/ws/workspace/YOPO
+fi
+if [ -n "${FLIGHTMARE_PATH}" ]; then
+  export PYTHONPATH="${FLIGHTMARE_PATH}:${FLIGHTMARE_PATH}/flightlib/build:${PYTHONPATH}"
+fi
+EOF
+
+RUN curl -sSf https://librealsense.realsenseai.com/Debian/librealsenseai.asc | \
+        gpg --dearmor | tee /etc/apt/keyrings/librealsenseai.gpg > /dev/null && \
+    echo "deb [signed-by=/etc/apt/keyrings/librealsenseai.gpg] https://librealsense.realsenseai.com/Debian/apt-repo `lsb_release -cs` main" | \
+        tee /etc/apt/sources.list.d/librealsense.list && \
+    apt-retry update && \
+    apt-retry install -y \
+        ros-noetic-usb-cam \
+        screen && \
+    rm -rf /var/lib/apt/lists/*
+
+RUN git config --global http.proxy "${HTTP_PROXY}" && \
+    git config --global https.proxy "${HTTPS_PROXY}" && \
+    git clone --recursive -b release-0.6.3 https://github.com/osqp/osqp.git /root/ws/osqp && \
+    git config --global --unset http.proxy && \
+    git config --global --unset https.proxy
+
+RUN cd /root/ws/osqp && \
+    mkdir build && \
+    cd build && \
+    cmake -G "Unix Makefiles" .. && \
+    cmake --build . && \
+    cmake --build . --target install
+
+RUN pip install -i https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple \
+        onnx==1.16.2 \
+        zmq && \
+    python3 -m pip cache purge
+
+RUN python3 -m pip install --no-cache-dir -e \
+        /root/ws/acados/interfaces/acados_template && \
+    printf '%s\n' /root/ws/acados/interfaces/acados_template > \
+        /usr/local/lib/python3.8/dist-packages/acados_template.pth && \
+    python3 -c "import acados_template"
+
+RUN test -x /root/ws/livox_ws/devel/lib/livox_ros_driver2/livox_ros_driver2_node && \
+    test -e /root/ws/livox_ws/devel/lib/liblivox_laser_simulation.so && \
+    test -x /root/ws/offboard_vrpn_pkgs/devel/lib/ros_vrpn_client/ros_vrpn_client && \
+    test -x /root/ws/kalibr_ws/devel/lib/kalibr/kalibr_calibrate_cameras && \
+    test -x /root/ws/kalibr_ws/devel/lib/imu_utils/imu_an && \
+    python3 -c "import em, toml, pyulog, sympy, kconfiglib, pandas, matplotlib, cv2, numpy, ruamel.yaml" && \
+    python3 -c "import torch, onnxruntime; assert torch.version.cuda is None, torch.version.cuda; print('ort', onnxruntime.__version__)" && \
+    /usr/local/cuda/bin/nvcc --version
+
+ENTRYPOINT ["bash", "-c", "service ssh restart && exec bash"]
