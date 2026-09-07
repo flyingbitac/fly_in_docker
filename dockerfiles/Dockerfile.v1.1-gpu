@@ -11,8 +11,8 @@ FROM deathhorn/onboard_env:deploy-v1.1
 ARG HTTP_PROXY=""
 ARG HTTPS_PROXY=""
 
-# CUDA 11.8 toolkit + flightlib build/runtime dependencies. nvcc 11.8
-# covers the compute_75/89 architectures flightlib compiles for.
+# CUDA 11.8 toolkit + flightlib build/runtime dependencies. The base image
+# already provides ROS Noetic, build-essential, cmake, and most ROS packages.
 RUN http_proxy=$HTTP_PROXY https_proxy=$HTTPS_PROXY wget -q \
         https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2004/x86_64/cuda-keyring_1.0-1_all.deb \
         -O /tmp/cuda-keyring.deb && \
@@ -23,57 +23,91 @@ RUN http_proxy=$HTTP_PROXY https_proxy=$HTTPS_PROXY wget -q \
         cuda-toolkit-11-8 \
         ccache \
         cpufrequtils \
+        git \
+        libboost-all-dev \
+        libeigen3-dev \
+        libflann-dev \
         libgl1-mesa-glx \
+        libopencv-dev \
         libompl-dev \
-        libzmqpp-dev && \
+        libpcl-dev \
+        libyaml-cpp-dev \
+        libzmqpp-dev \
+        python3-dev \
+        xvfb && \
     ln -sfn /usr/local/cuda-11.8 /usr/local/cuda && \
     rm -rf /var/lib/apt/lists/*
 
 ENV CUDA_HOME=/usr/local/cuda
 ENV PATH=/usr/local/cuda/bin:${PATH}
 ENV LD_LIBRARY_PATH=/usr/local/cuda/lib64
+ENV FLIGHTMARE_PATH=/root/ws/YOPO
+ENV PYTHONPATH=/root/ws/YOPO/flightlib/build
 
-# Flightmare Unity standalone renderer + Xvfb for headless rendering, and
-# the FlightEnvVec collection runtime. gym 0.21.0's sdist metadata is
-# rejected by pip>=24.1 and new setuptools, so pin the old toolchain first
-# (same recipe as the fm-gcopter YOPO image).
+# Pin both source trees before building. flightlib resolves GCOPTER relative to
+# /root/ws/YOPO/flightlib, so GCOPTER must live at this exact workspace path.
+RUN git config --global http.proxy "${HTTP_PROXY}" && \
+    git config --global https.proxy "${HTTPS_PROXY}" && \
+    git clone https://github.com/ZombieRUNs/YOPO.git /root/ws/YOPO && \
+    git -C /root/ws/YOPO checkout --detach 1b67d79eef6df344239b27bfb1ea2e7d41c98867 && \
+    mkdir -p /root/ws/ROS/src && \
+    git clone https://github.com/ZombieRUNs/GCOPTER.git /root/ws/ROS/src/GCOPTER && \
+    git -C /root/ws/ROS/src/GCOPTER checkout --detach 2199214381d7278d5d14e1ae58b750c6e00901ab && \
+    test "$(git -C /root/ws/YOPO rev-parse HEAD)" = "1b67d79eef6df344239b27bfb1ea2e7d41c98867" && \
+    test "$(git -C /root/ws/ROS/src/GCOPTER rev-parse HEAD)" = "2199214381d7278d5d14e1ae58b750c6e00901ab" && \
+    git config --global --unset http.proxy && \
+    git config --global --unset https.proxy
+
+# Flightmare Unity standalone renderer + the FlightEnvVec collection runtime.
+# gym 0.21.0 requires the older pip/setuptools metadata toolchain.
 ADD flightmare_standalone.tar /root/ws/flightmare/
 
-RUN mv /root/ws/flightmare/20201127 /root/ws/flightmare/RPG_Flightmare && \
-    chmod +x /root/ws/flightmare/RPG_Flightmare/flightmare.x86_64 && \
-    apt-retry update && \
-    apt-retry install -y --no-install-recommends xvfb && \
-    rm -rf /var/lib/apt/lists/* && \
+RUN mkdir -p /root/ws/YOPO/flightrender /root/ws/YOPO/run/yopo_sim && \
+    mv /root/ws/flightmare/20201127 /root/ws/YOPO/flightrender/RPG_Flightmare && \
+    rmdir /root/ws/flightmare && \
+    chmod +x /root/ws/YOPO/flightrender/RPG_Flightmare/flightmare.x86_64 && \
     pip install -q -i https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple \
         "pip==23.3.2" "setuptools==65.5.0" "wheel==0.38.4" && \
     pip install -q -i https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple \
         "gym==0.21.0" "stable-baselines3==1.5.0" && \
     python3 -m pip cache purge
 
-# FLIGHTMARE_PATH convention for a mounted fm-gcopter-dataset workspace,
-# with an automatic fallback to the image-baked renderer when the mounted
-# worktree does not carry the (gitignored) Unity standalone.
-RUN cat <<'EOF' >> /root/.bashrc
-if [ -d /root/workspace/YOPO ]; then
-  export FLIGHTMARE_PATH=/root/workspace/YOPO
-elif [ -d /root/ws/workspace/YOPO ]; then
-  export FLIGHTMARE_PATH=/root/ws/workspace/YOPO
-fi
-if [ -n "${FLIGHTMARE_PATH}" ]; then
-  export PYTHONPATH="${FLIGHTMARE_PATH}:${FLIGHTMARE_PATH}/flightlib/build:${PYTHONPATH}"
-fi
-if [ -n "${FLIGHTMARE_PATH}" ] && \
-   [ ! -e "${FLIGHTMARE_PATH}/flightrender/RPG_Flightmare/flightmare.x86_64" ] && \
-   [ -x /root/ws/flightmare/RPG_Flightmare/flightmare.x86_64 ]; then
-  ln -sfn /root/ws/flightmare/RPG_Flightmare \
-      "${FLIGHTMARE_PATH}/flightrender/RPG_Flightmare"
-fi
-EOF
+# CUDA 11.8 cannot target sm_120. Keep the existing sm_75/sm_89 cubins and
+# embed compute_89 PTX so newer drivers can JIT for RTX 5090-class devices.
+RUN python3 - <<'PY'
+from pathlib import Path
 
-RUN python3 -c "import torch, onnxruntime, gym, stable_baselines3; print('gym', gym.__version__, 'sb3', stable_baselines3.__version__)" && \
+cmake = Path('/root/ws/YOPO/flightlib/CMakeLists.txt')
+old = 'set(CUDA_ARCH_FLAGS "-gencode arch=compute_75,code=sm_75 -gencode arch=compute_89,code=sm_89")'
+new = 'set(CUDA_ARCH_FLAGS "-gencode arch=compute_75,code=sm_75 -gencode arch=compute_89,code=sm_89 -gencode arch=compute_89,code=compute_89")'
+text = cmake.read_text()
+assert text.count(old) == 1, 'unexpected CUDA_ARCH_FLAGS definition'
+cmake.write_text(text.replace(old, new))
+
+pybind = Path('/root/ws/YOPO/flightlib/cmake/pybind11_download.cmake')
+text = pybind.read_text()
+old = 'GIT_TAG           master '
+new = 'GIT_TAG           v2.10.4'
+assert text.count(old) == 1, 'unexpected pybind11 GIT_TAG definition'
+pybind.write_text(text.replace(old, new))
+PY
+
+RUN mkdir -p /root/ws/YOPO/flightlib/build && \
+    cd /root/ws/YOPO/flightlib/build && \
+    . /opt/ros/noetic/setup.sh && \
+    cmake .. \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DPYTHON_EXECUTABLE=/usr/bin/python3 \
+        -DPython3_EXECUTABLE=/usr/bin/python3 && \
+    cmake --build . --parallel "$(nproc)" --target flightgym gcopter_planner
+
+RUN /usr/bin/python3 -c "import torch, onnxruntime, gym, stable_baselines3; from flightgym import QuadrotorEnv_v1; from gcopter_planner import GcopterPlanner, FlatnessMap; assert QuadrotorEnv_v1 and GcopterPlanner and FlatnessMap; print('gym', gym.__version__, 'sb3', stable_baselines3.__version__)" && \
     /usr/local/cuda/bin/nvcc --version && \
     command -v Xvfb && \
-    test -x /root/ws/flightmare/RPG_Flightmare/flightmare.x86_64 && \
-    test -d /root/ws/flightmare/RPG_Flightmare/flightmare_Data && \
+    test -x /root/ws/YOPO/flightrender/RPG_Flightmare/flightmare.x86_64 && \
+    test -d /root/ws/YOPO/flightrender/RPG_Flightmare/flightmare_Data && \
+    test -d /root/ws/YOPO/run/yopo_sim && \
     test -x /root/ws/kalibr_ws/devel/lib/allan_variance_ros/allan_variance && \
     test -x /root/ws/kalibr_ws/devel/lib/imu_utils/imu_an
+
+WORKDIR /root/ws/YOPO/run
