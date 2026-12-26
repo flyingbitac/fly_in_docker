@@ -35,17 +35,26 @@ python fly_in_docker/docker.py pull
 python fly_in_docker/docker.py build
 ```
 
-The utility directly manages the standalone image definitions (amd64
-v1.1, amd64 v1.1-gpu, arm64 v1.1):
+The utility manages both **ROS 1 (Noetic, `--ros 1`, default)** and **ROS 2 (Jazzy, `--ros 2`)** image definitions under `dockerfiles/`:
+
+- **ROS 1 (`--ros 1`, default)**: `dockerfiles/Dockerfile.v1.1`, `dockerfiles/Dockerfile.v1.1-gpu`, `dockerfiles/Dockerfile.arm64.v1.1` (built via `docker-compose.yml` / `docker-compose.arm64.yml` as `deathhorn/onboard_env:deploy-v1.1`, `deploy-v1.1-gpu`, `deploy-arm64-v1.1`).
+- **ROS 2 (`--ros 2`)**: `dockerfiles/Dockerfile.jazzy` (x86_64 Ubuntu 24.04 + ROS 2 Jazzy + Gazebo Harmonic + PX4 `v1.15.4` SITL + `MicroXRCEAgent v2.4.2` + `px4_msgs release/1.15`, built as `deploy-jazzy:latest`) and `dockerfiles/Dockerfile.arm64.jazzy` (minimal arm64 real-flight image with RKNN + `MicroXRCEAgent` + `px4_msgs`, built as `deploy-arm64-jazzy:latest`).
 
 ```bash
-python fly_in_docker/docker.py build   # builds all variants
+# ROS 1 (default, --ros 1)
+python fly_in_docker/docker.py build   # builds all ROS 1 variants
 python fly_in_docker/docker.py start \
   -d /path/to/your/workspace           # uses deploy-v1.1
 python fly_in_docker/docker.py start --gpu \
   -d /path/to/your/workspace           # uses deploy-v1.1-gpu (requires the
                                        # NVIDIA container toolkit; warns and
                                        # falls back to deploy-v1.1 otherwise)
+
+# ROS 2 Jazzy (--ros 2)
+python fly_in_docker/docker.py --ros 2 build           # builds deploy-jazzy:latest
+python fly_in_docker/docker.py --ros 2 --arm build     # builds deploy-arm64-jazzy:latest
+python fly_in_docker/docker.py --ros 2 start \
+  -d /path/to/your/workspace                           # starts deploy-jazzy:latest (GZ_IP=127.0.0.1)
 ```
 
 All variants prebuild Livox SDK/ROS drivers and VRPN as an underlay, plus

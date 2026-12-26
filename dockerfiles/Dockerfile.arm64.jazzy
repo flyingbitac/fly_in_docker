@@ -1,0 +1,221 @@
+ARG BASE_IMAGE=docker.m.daocloud.io/ros:jazzy-ros-base
+FROM ${BASE_IMAGE}
+
+ARG HTTP_PROXY=""
+ARG HTTPS_PROXY=""
+ARG OSQP_TARBALL=""
+ARG UXRCE_AGENT_TARBALL=""
+ARG PX4_MSGS_TARBALL=""
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PIP_BREAK_SYSTEM_PACKAGES=1 \
+    EGL_PLATFORM=surfaceless \
+    RMW_IMPLEMENTATION=rmw_cyclonedds_cpp \
+    ROS_DOMAIN_ID=1
+
+# Switch Ubuntu Noble arm64 + ROS 2 Jazzy apt sources to TUNA mirror and install retry helper
+RUN set -eux; \
+    sed -i \
+        -e 's|https\?://ports.ubuntu.com/ubuntu-ports|http://mirrors.tuna.tsinghua.edu.cn/ubuntu-ports|g' \
+        -e 's|https\?://archive.ubuntu.com/ubuntu|http://mirrors.tuna.tsinghua.edu.cn/ubuntu|g' \
+        -e 's|https\?://security.ubuntu.com/ubuntu|http://mirrors.tuna.tsinghua.edu.cn/ubuntu|g' \
+        /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null || true; \
+    if [ -e /etc/apt/sources.list.d/ros2.sources ]; then \
+        cp -L /etc/apt/sources.list.d/ros2.sources /etc/apt/sources.list.d/ros2.sources.tmp && \
+        mv /etc/apt/sources.list.d/ros2.sources.tmp /etc/apt/sources.list.d/ros2.sources && \
+        sed -i \
+            -e 's|^Types: deb deb-src|Types: deb|g' \
+            -e 's|https\?://packages.ros.org/ros2/ubuntu|http://mirrors.tuna.tsinghua.edu.cn/ros2/ubuntu|g' \
+            /etc/apt/sources.list.d/ros2.sources; \
+    fi; \
+    for f in /etc/apt/sources.list.d/ros2*.list; do \
+        [ -f "$f" ] && sed -i 's|https\?://packages.ros.org/ros2/ubuntu|http://mirrors.tuna.tsinghua.edu.cn/ros2/ubuntu|g' "$f" || true; \
+    done; \
+    printf 'Acquire::Retries "5";\nAcquire::http::Proxy::mirrors.tuna.tsinghua.edu.cn "DIRECT";\nAcquire::https::Proxy::mirrors.tuna.tsinghua.edu.cn "DIRECT";\n' > /etc/apt/apt.conf.d/99retries; \
+    printf '#!/bin/bash\nset -e\nfor i in 1 2 3 4 5 6; do apt-get "$@" && exit 0 || sleep 10; done\nexit 1\n' > /usr/local/bin/apt-retry; \
+    chmod +x /usr/local/bin/apt-retry
+
+# 1. C++ toolchain, minimal Boost, Mali OpenGL ES / EGL (for VINS RKGPU), SSH, and real-flight ROS 2 Jazzy packages
+#    (no Gazebo, PX4 SITL, RViz/Qt/Ogre, PyTorch, Open3D, Kalibr, or libboost-all-dev)
+RUN apt-retry update && \
+    apt-retry install -y --no-install-recommends \
+        build-essential \
+        ca-certificates \
+        cmake \
+        curl \
+        git \
+        libboost-dev \
+        libboost-filesystem-dev \
+        libboost-program-options-dev \
+        libboost-serialization-dev \
+        libboost-system-dev \
+        libceres-dev \
+        libegl-dev \
+        libegl-mesa0 \
+        libeigen3-dev \
+        libgflags-dev \
+        libgl1-mesa-dri \
+        libgles-dev \
+        libgles2 \
+        libglvnd0 \
+        libgoogle-glog-dev \
+        libopencv-dev \
+        libsuitesparse-dev \
+        libyaml-cpp-dev \
+        net-tools \
+        ninja-build \
+        openssh-server \
+        openssl \
+        passwd \
+        pkg-config \
+        python3-colcon-common-extensions \
+        python3-dev \
+        python3-opencv \
+        python3-pip \
+        tmux \
+        usbutils \
+        vim-tiny \
+        wget \
+        ros-jazzy-ament-cmake-gtest \
+        ros-jazzy-cv-bridge \
+        ros-jazzy-diagnostic-updater \
+        ros-jazzy-realsense2-camera \
+        ros-jazzy-rmw-cyclonedds-cpp \
+        ros-jazzy-rosbag2-compression-zstd \
+        ros-jazzy-rosbag2-storage-mcap \
+        ros-jazzy-tf2-eigen \
+        ros-jazzy-tf2-geometry-msgs \
+        ros-jazzy-visualization-msgs \
+        ros-jazzy-vrpn-mocap \
+        ros-jazzy-xacro && \
+    rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* && \
+    ln -sf /usr/include/eigen3/Eigen /usr/include/Eigen && \
+    echo 'root:letmein' | chpasswd && \
+    mkdir -p /run/sshd /root/ws && \
+    echo "Port 2222" >> /etc/ssh/sshd_config && \
+    echo "PasswordAuthentication yes" >> /etc/ssh/sshd_config && \
+    echo "PermitRootLogin yes" >> /etc/ssh/sshd_config
+
+# 2. Source-build OSQP v0.6.3 (for ommpc_controller) into /usr/local (optional pre-staged tarball/dir via bind mount)
+RUN --mount=type=bind,source=.,target=/tmp/build_ctx \
+    set -eux; \
+    OSQP_SRC=""; \
+    if [ -n "${OSQP_TARBALL}" ] && [ -e "/tmp/build_ctx/${OSQP_TARBALL}" ]; then \
+        OSQP_INPUT="/tmp/build_ctx/${OSQP_TARBALL}"; \
+        if [ -f "$OSQP_INPUT" ]; then \
+            mkdir -p /tmp/osqp_extract; \
+            tar -xf "$OSQP_INPUT" -C /tmp/osqp_extract; \
+            OSQP_SRC="$(dirname "$(find /tmp/osqp_extract -maxdepth 3 -name CMakeLists.txt | awk '{print length($0), $0}' | sort -n | head -n 1 | cut -d' ' -f2-)")"; \
+        elif [ -f "$OSQP_INPUT/CMakeLists.txt" ]; then \
+            OSQP_SRC="$OSQP_INPUT"; \
+        fi; \
+    fi; \
+    if [ -z "$OSQP_SRC" ]; then \
+        http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" \
+            git clone --depth 1 --branch v0.6.3 --recursive https://github.com/osqp/osqp.git /tmp/osqp; \
+        OSQP_SRC="/tmp/osqp"; \
+    fi; \
+    cmake -S "$OSQP_SRC" -B /tmp/osqp_build -G Ninja -DCMAKE_BUILD_TYPE=Release -DUNITTESTS=OFF; \
+    cmake --build /tmp/osqp_build --target install; \
+    ldconfig; \
+    test -e /usr/local/lib/libosqp.so; \
+    rm -rf /tmp/osqp /tmp/osqp_extract /tmp/osqp_build
+
+# 3. Minimal Python 3.12 runtime for real-flight inference (pin numpy<2 for ros-jazzy-cv-bridge ABI;
+#    python3-numpy, python3-yaml, and python3-pytest are already provided by Ubuntu Noble / ROS 2 base)
+RUN pip3 install --no-cache-dir --upgrade-strategy only-if-needed \
+        -i https://pypi.tuna.tsinghua.edu.cn/simple \
+        "numpy<2" \
+        onnxruntime \
+        onnx \
+        rknn-toolkit-lite2==2.3.0 \
+        pybind11 && \
+    rm -rf /root/.cache && \
+    python3 -c "import numpy, cv2, onnxruntime, onnx, rknnlite, pybind11, yaml, pytest; assert int(numpy.__version__.split('.')[0]) < 2, numpy.__version__"
+
+# 4. Source-build Micro-XRCE-DDS-Agent v2.4.2 into /usr/local (optional pre-staged tarball/dir via bind mount)
+RUN --mount=type=bind,source=.,target=/tmp/build_ctx \
+    set -eux; \
+    UXRCE_SRC=""; \
+    if [ -n "${UXRCE_AGENT_TARBALL}" ] && [ -e "/tmp/build_ctx/${UXRCE_AGENT_TARBALL}" ]; then \
+        UXRCE_INPUT="/tmp/build_ctx/${UXRCE_AGENT_TARBALL}"; \
+        if [ -f "$UXRCE_INPUT" ]; then \
+            mkdir -p /tmp/uxrce_extract; \
+            tar -xf "$UXRCE_INPUT" -C /tmp/uxrce_extract; \
+            UXRCE_SRC="$(dirname "$(find /tmp/uxrce_extract -maxdepth 3 -name CMakeLists.txt | awk '{print length($0), $0}' | sort -n | head -n 1 | cut -d' ' -f2-)")"; \
+        elif [ -f "$UXRCE_INPUT/CMakeLists.txt" ]; then \
+            cp -a "$UXRCE_INPUT" /tmp/uxrce_agent; \
+            UXRCE_SRC="/tmp/uxrce_agent"; \
+        fi; \
+    fi; \
+    if [ -z "$UXRCE_SRC" ]; then \
+        http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" \
+            git clone --depth 1 --branch v2.4.2 \
+            https://github.com/eProsima/Micro-XRCE-DDS-Agent.git /tmp/uxrce_agent; \
+        UXRCE_SRC="/tmp/uxrce_agent"; \
+    fi; \
+    sed -i 's/set(_fastdds_tag 2\.12\.x)/set(_fastdds_tag v2.12.2)/g' "$UXRCE_SRC/CMakeLists.txt"; \
+    mkdir -p /tmp/uxrce_build; \
+    http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" \
+        CXXFLAGS="-include cstdint" \
+        cmake -S "$UXRCE_SRC" -B /tmp/uxrce_build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DUAGENT_SUPERBUILD=ON \
+            -DUAGENT_BUILD_EXECUTABLE=ON \
+            -DUAGENT_P2P_PROFILE=OFF \
+            -DUAGENT_CED_PROFILE=OFF \
+            -DUAGENT_BUILD_TESTS=OFF \
+            -DUAGENT_BUILD_USAGE_EXAMPLES=OFF; \
+    http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" \
+        CXXFLAGS="-include cstdint" \
+        CMAKE_BUILD_PARALLEL_LEVEL="$(nproc)" \
+        make -C /tmp/uxrce_build -j"$(nproc)"; \
+    make -C /tmp/uxrce_build install; \
+    ldconfig; \
+    test -x /usr/local/bin/MicroXRCEAgent; \
+    /usr/local/bin/MicroXRCEAgent --help 2>&1 | grep -qiE 'usage|udp|serial'; \
+    rm -rf /tmp/uxrce_agent /tmp/uxrce_extract /tmp/uxrce_build
+
+# 5. Source-build PX4/px4_msgs (release/1.15) into /opt/px4_ws/install (optional pre-staged tarball/dir via bind mount)
+RUN --mount=type=bind,source=.,target=/tmp/build_ctx \
+    set -eux; \
+    mkdir -p /opt/px4_ws/src; \
+    if [ -n "${PX4_MSGS_TARBALL}" ] && [ -e "/tmp/build_ctx/${PX4_MSGS_TARBALL}" ]; then \
+        PX4_MSGS_INPUT="/tmp/build_ctx/${PX4_MSGS_TARBALL}"; \
+        if [ -f "$PX4_MSGS_INPUT" ]; then \
+            mkdir -p /tmp/px4_msgs_extract; \
+            tar -xf "$PX4_MSGS_INPUT" -C /tmp/px4_msgs_extract; \
+            PX4_MSGS_SRC="$(dirname "$(find /tmp/px4_msgs_extract -maxdepth 3 -name package.xml | awk '{print length($0), $0}' | sort -n | head -n 1 | cut -d' ' -f2-)")"; \
+            cp -a "$PX4_MSGS_SRC" /opt/px4_ws/src/px4_msgs; \
+            rm -rf /tmp/px4_msgs_extract; \
+        elif [ -f "$PX4_MSGS_INPUT/package.xml" ]; then \
+            cp -a "$PX4_MSGS_INPUT" /opt/px4_ws/src/px4_msgs; \
+        fi; \
+    fi; \
+    if [ ! -f /opt/px4_ws/src/px4_msgs/package.xml ]; then \
+        http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" \
+            git clone --depth 1 --branch release/1.15 \
+            https://github.com/PX4/px4_msgs.git /opt/px4_ws/src/px4_msgs; \
+    fi; \
+    bash -lc 'source /opt/ros/jazzy/setup.bash && cd /opt/px4_ws && colcon build --merge-install --packages-select px4_msgs --cmake-args -DCMAKE_BUILD_TYPE=Release'; \
+    rm -rf /opt/px4_ws/build /opt/px4_ws/log /opt/px4_ws/src/px4_msgs/.git; \
+    test -f /opt/px4_ws/install/setup.bash
+
+# 6. Expose /opt/px4_ws/install by default, colcon defaults, and bashrc setup
+ENV AMENT_PREFIX_PATH=/opt/px4_ws/install \
+    CMAKE_PREFIX_PATH=/opt/px4_ws/install \
+    PYTHONPATH=/opt/px4_ws/install/lib/python3.12/site-packages \
+    LD_LIBRARY_PATH=/opt/px4_ws/install/lib
+
+RUN mkdir -p /root/.colcon && \
+    printf '{\n  "list": {"base-paths": ["src"]},\n  "build": {"base-paths": ["src"]},\n  "test": {"base-paths": ["src"]}\n}\n' > /root/.colcon/defaults.yaml && \
+    { \
+        echo "source /opt/ros/jazzy/setup.bash"; \
+        echo "[ -f /opt/px4_ws/install/setup.bash ] && source /opt/px4_ws/install/setup.bash"; \
+        echo "export EGL_PLATFORM=surfaceless"; \
+        echo "export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp"; \
+    } >> /root/.bashrc
+
+WORKDIR /root/ws/diffaero-deploy
+
+ENTRYPOINT ["/bin/bash", "-c", "service ssh restart >/dev/null 2>&1 || true; if [ \"$#\" -gt 0 ]; then exec \"$@\"; else exec bash; fi", "--"]
