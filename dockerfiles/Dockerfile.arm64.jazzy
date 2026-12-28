@@ -36,7 +36,7 @@ RUN set -eux; \
     chmod +x /usr/local/bin/apt-retry
 
 # 1. C++ toolchain, minimal Boost, Mali OpenGL ES / EGL (for VINS RKGPU), SSH, and real-flight ROS 2 Jazzy packages
-#    (no Gazebo, PX4 SITL, RViz/Qt/Ogre, PyTorch, Open3D, Kalibr, or libboost-all-dev)
+#    (no Gazebo, PX4 SITL, RViz/Qt/Ogre, PyTorch, Open3D, or libboost-all-dev)
 RUN apt-retry update && \
     apt-retry install -y --no-install-recommends \
         build-essential \
@@ -201,17 +201,64 @@ RUN --mount=type=bind,source=.,target=/tmp/build_ctx \
     rm -rf /opt/px4_ws/build /opt/px4_ws/log /opt/px4_ws/src/px4_msgs/.git; \
     test -f /opt/px4_ws/install/setup.bash
 
-# 6. Expose /opt/px4_ws/install by default, colcon defaults, and bashrc setup
-ENV AMENT_PREFIX_PATH=/opt/px4_ws/install \
-    CMAKE_PREFIX_PATH=/opt/px4_ws/install \
-    PYTHONPATH=/opt/px4_ws/install/lib/python3.12/site-packages \
-    LD_LIBRARY_PATH=/opt/px4_ws/install/lib
+# 6. Kalibr (flyingbitac/kalibr_ros2) apt dependencies
+RUN apt-retry update && \
+    apt-retry install -y --no-install-recommends \
+        libblas-dev \
+        libboost-python-dev \
+        libboost-regex-dev \
+        libboost-thread-dev \
+        liblapack-dev \
+        libtbb-dev \
+        libv4l-dev \
+        python3-igraph \
+        python3-matplotlib \
+        python3-pyx \
+        python3-scipy \
+        ros-jazzy-rosbag2-py && \
+    rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
+
+# 7. Source-build flyingbitac/kalibr_ros2 (main) into /opt/kalibr_ws/install (optional pre-staged tarball/dir via bind mount)
+ARG KALIBR_ROS2_SRC=""
+RUN --mount=type=bind,source=.,target=/tmp/build_ctx \
+    set -eux; \
+    mkdir -p /opt/kalibr_ws/src; \
+    if [ -n "${KALIBR_ROS2_SRC}" ] && [ -e "/tmp/build_ctx/${KALIBR_ROS2_SRC}" ]; then \
+        KALIBR_INPUT="/tmp/build_ctx/${KALIBR_ROS2_SRC}"; \
+        if [ -f "$KALIBR_INPUT" ]; then \
+            mkdir -p /tmp/kalibr_extract; \
+            tar -xf "$KALIBR_INPUT" -C /tmp/kalibr_extract; \
+            KALIBR_ROOT="$(dirname "$(find /tmp/kalibr_extract -maxdepth 3 -type d -name Schweizer-Messer | awk '{print length($0), $0}' | sort -n | head -n 1 | cut -d' ' -f2-)")"; \
+            cp -a "$KALIBR_ROOT" /opt/kalibr_ws/src/kalibr_ros2; \
+            rm -rf /tmp/kalibr_extract; \
+        elif [ -d "$KALIBR_INPUT/Schweizer-Messer" ]; then \
+            cp -a "$KALIBR_INPUT" /opt/kalibr_ws/src/kalibr_ros2; \
+        fi; \
+    fi; \
+    if [ ! -d /opt/kalibr_ws/src/kalibr_ros2/Schweizer-Messer ]; then \
+        http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" \
+            git clone --depth 1 --branch main \
+            https://github.com/flyingbitac/kalibr_ros2.git /opt/kalibr_ws/src/kalibr_ros2; \
+    fi; \
+    bash -lc 'source /opt/ros/jazzy/setup.bash && cd /opt/kalibr_ws && MAKEFLAGS="-j6 -l12" CMAKE_BUILD_PARALLEL_LEVEL=6 colcon build --merge-install --parallel-workers 4 --cmake-args -DCMAKE_BUILD_TYPE=Release'; \
+    test -f /opt/kalibr_ws/install/setup.bash; \
+    test -x /opt/kalibr_ws/install/lib/kalibr/kalibr_calibrate_cameras; \
+    test -x /opt/kalibr_ws/install/lib/kalibr/kalibr_calibrate_imu_camera; \
+    rm -rf /opt/kalibr_ws/build /opt/kalibr_ws/log /opt/kalibr_ws/src
+
+# 8. Expose /opt/kalibr_ws/install and /opt/px4_ws/install by default, colcon defaults, and bashrc setup
+ENV AMENT_PREFIX_PATH=/opt/kalibr_ws/install:/opt/px4_ws/install \
+    CMAKE_PREFIX_PATH=/opt/kalibr_ws/install:/opt/px4_ws/install \
+    PYTHONPATH=/opt/kalibr_ws/install/lib/python3.12/site-packages:/opt/px4_ws/install/lib/python3.12/site-packages \
+    LD_LIBRARY_PATH=/opt/kalibr_ws/install/lib:/opt/px4_ws/install/lib \
+    KALIBR_MANUAL_FOCAL_LENGTH_INIT=1
 
 RUN mkdir -p /root/.colcon && \
     printf '{\n  "list": {"base-paths": ["src"]},\n  "build": {"base-paths": ["src"]},\n  "test": {"base-paths": ["src"]}\n}\n' > /root/.colcon/defaults.yaml && \
     { \
         echo "source /opt/ros/jazzy/setup.bash"; \
         echo "[ -f /opt/px4_ws/install/setup.bash ] && source /opt/px4_ws/install/setup.bash"; \
+        echo "[ -f /opt/kalibr_ws/install/setup.bash ] && source /opt/kalibr_ws/install/setup.bash"; \
         echo "export EGL_PLATFORM=surfaceless"; \
         echo "export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp"; \
     } >> /root/.bashrc

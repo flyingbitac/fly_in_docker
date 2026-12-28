@@ -239,11 +239,53 @@ RUN set -eux; \
     test -x /root/ws/PX4-Autopilot/build/px4_sitl_default/bin/px4; \
     rm -rf /root/ws/PX4-Autopilot/.git
 
-# 9. Expose /opt/px4_ws/install by default and configure runtime PX4/ROS 2 setup + bashrc
-ENV AMENT_PREFIX_PATH=/opt/px4_ws/install \
-    CMAKE_PREFIX_PATH=/opt/px4_ws/install \
-    PYTHONPATH=/opt/px4_ws/install/lib/python3.12/site-packages \
-    LD_LIBRARY_PATH=/opt/px4_ws/install/lib
+# 9. Kalibr (flyingbitac/kalibr_ros2) apt dependencies
+RUN apt-retry update && \
+    apt-retry install -y --no-install-recommends \
+        libblas-dev \
+        libboost-python-dev \
+        liblapack-dev \
+        libtbb-dev \
+        libv4l-dev \
+        python3-igraph \
+        python3-pyx \
+        ros-jazzy-rosbag2-py && \
+    rm -rf /var/lib/apt/lists/*
+
+# 10. Source-build flyingbitac/kalibr_ros2 (main) into /opt/kalibr_ws/install (optional pre-staged tarball/dir via bind mount)
+ARG KALIBR_ROS2_SRC=""
+RUN --mount=type=bind,source=.,target=/tmp/build_ctx \
+    set -eux; \
+    mkdir -p /opt/kalibr_ws/src; \
+    if [ -n "${KALIBR_ROS2_SRC}" ] && [ -e "/tmp/build_ctx/${KALIBR_ROS2_SRC}" ]; then \
+        KALIBR_INPUT="/tmp/build_ctx/${KALIBR_ROS2_SRC}"; \
+        if [ -f "$KALIBR_INPUT" ]; then \
+            mkdir -p /tmp/kalibr_extract; \
+            tar -xf "$KALIBR_INPUT" -C /tmp/kalibr_extract; \
+            KALIBR_ROOT="$(dirname "$(find /tmp/kalibr_extract -maxdepth 3 -type d -name Schweizer-Messer | awk '{print length($0), $0}' | sort -n | head -n 1 | cut -d' ' -f2-)")"; \
+            cp -a "$KALIBR_ROOT" /opt/kalibr_ws/src/kalibr_ros2; \
+            rm -rf /tmp/kalibr_extract; \
+        elif [ -d "$KALIBR_INPUT/Schweizer-Messer" ]; then \
+            cp -a "$KALIBR_INPUT" /opt/kalibr_ws/src/kalibr_ros2; \
+        fi; \
+    fi; \
+    if [ ! -d /opt/kalibr_ws/src/kalibr_ros2/Schweizer-Messer ]; then \
+        http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" \
+            git clone --depth 1 --branch main \
+            https://github.com/flyingbitac/kalibr_ros2.git /opt/kalibr_ws/src/kalibr_ros2; \
+    fi; \
+    bash -lc 'source /opt/ros/jazzy/setup.bash && cd /opt/kalibr_ws && MAKEFLAGS="-j6 -l16" colcon build --merge-install --parallel-workers 6 --cmake-args -DCMAKE_BUILD_TYPE=Release'; \
+    test -f /opt/kalibr_ws/install/setup.bash; \
+    test -x /opt/kalibr_ws/install/lib/kalibr/kalibr_calibrate_cameras; \
+    test -x /opt/kalibr_ws/install/lib/kalibr/kalibr_calibrate_imu_camera; \
+    rm -rf /opt/kalibr_ws/build /opt/kalibr_ws/log /opt/kalibr_ws/src
+
+# 11. Expose /opt/kalibr_ws/install and /opt/px4_ws/install by default and configure runtime PX4/ROS 2 setup + bashrc
+ENV AMENT_PREFIX_PATH=/opt/kalibr_ws/install:/opt/px4_ws/install \
+    CMAKE_PREFIX_PATH=/opt/kalibr_ws/install:/opt/px4_ws/install \
+    PYTHONPATH=/opt/kalibr_ws/install/lib/python3.12/site-packages:/opt/px4_ws/install/lib/python3.12/site-packages \
+    LD_LIBRARY_PATH=/opt/kalibr_ws/install/lib:/opt/px4_ws/install/lib \
+    KALIBR_MANUAL_FOCAL_LENGTH_INIT=1
 
 COPY runtime_resources/px4_setup_ros2.bash /root/ws/px4_setup_ros2.bash
 RUN chmod +x /root/ws/px4_setup_ros2.bash && \
@@ -252,6 +294,7 @@ RUN chmod +x /root/ws/px4_setup_ros2.bash && \
     { \
         echo "source /opt/ros/jazzy/setup.bash"; \
         echo "[ -f /opt/px4_ws/install/setup.bash ] && source /opt/px4_ws/install/setup.bash"; \
+        echo "[ -f /opt/kalibr_ws/install/setup.bash ] && source /opt/kalibr_ws/install/setup.bash"; \
         echo "export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp"; \
         echo "[ -f /root/ws/px4_setup_ros2.bash ] && source /root/ws/px4_setup_ros2.bash"; \
     } >> /root/.bashrc
