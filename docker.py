@@ -434,6 +434,8 @@ class ContainerInterface:
         env_domain = self.environ.get("ROS_DOMAIN_ID")
         if env_domain is not None and env_domain.isdigit():
             return int(env_domain)
+        if self.ros_version == 2 and self.arm64:
+            return 0
         result = subprocess.run(
             ["docker", "ps", "--format", "{{.Names}}"],
             capture_output=True,
@@ -658,7 +660,7 @@ def _add_common_cli_args(
     )
     target_parser.add_argument(
         "--domain-id", type=int, default=_opt(None),
-        help="Explicit ROS_DOMAIN_ID for ROS 2 (auto-assigned if omitted).",
+        help="Explicit ROS_DOMAIN_ID for ROS 2 (default 0 on arm64, auto-assigned on x86).",
     )
     target_parser.add_argument(
         "--gz-partition", type=str, default=_opt(None),

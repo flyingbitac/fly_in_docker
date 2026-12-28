@@ -201,7 +201,7 @@ RUN --mount=type=bind,source=.,target=/tmp/build_ctx \
     /usr/local/bin/MicroXRCEAgent --help 2>&1 | grep -qiE 'usage|udp|serial'; \
     rm -rf /tmp/uxrce_agent /tmp/uxrce_extract /tmp/uxrce_build
 
-# 7. Source-build PX4/px4_msgs (release/1.15) into /opt/px4_ws/install (optional pre-staged tarball/dir via bind mount)
+# 7. Source-build PX4/px4_msgs (release/1.16) into /opt/px4_ws/install (optional pre-staged tarball/dir via bind mount)
 RUN --mount=type=bind,source=.,target=/tmp/build_ctx \
     set -eux; \
     mkdir -p /opt/px4_ws/src; \
@@ -219,24 +219,22 @@ RUN --mount=type=bind,source=.,target=/tmp/build_ctx \
     fi; \
     if [ ! -f /opt/px4_ws/src/px4_msgs/package.xml ]; then \
         http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" \
-            git clone --depth 1 --branch release/1.15 \
+            git clone --depth 1 --branch release/1.16 \
             https://github.com/PX4/px4_msgs.git /opt/px4_ws/src/px4_msgs; \
     fi; \
     bash -lc 'source /opt/ros/jazzy/setup.bash && cd /opt/px4_ws && colcon build --merge-install --packages-select px4_msgs --cmake-args -DCMAKE_BUILD_TYPE=Release'; \
     rm -rf /opt/px4_ws/build /opt/px4_ws/log /opt/px4_ws/src/px4_msgs/.git; \
     test -f /opt/px4_ws/install/setup.bash
 
-# 8. Source-build PX4-Autopilot v1.15.4 SITL (with Gazebo Harmonic gz_bridge)
+# 8. Source-build PX4-Autopilot v1.16.2 SITL (with Gazebo Harmonic gz_bridge)
 RUN set -eux; \
     http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" \
-        git clone --depth 1 --branch v1.15.4 --recursive --shallow-submodules \
+        git clone --depth 1 --branch v1.16.2 --recursive --shallow-submodules \
         https://github.com/PX4/PX4-Autopilot.git /root/ws/PX4-Autopilot; \
     if [ -d /root/ws/PX4-Autopilot/platforms/nuttx/NuttX/nuttx ] && \
        ! git -C /root/ws/PX4-Autopilot/platforms/nuttx/NuttX/nuttx tag --merged | grep -qE '^nuttx-[0-9]+\.[0-9]+\.[0-9]+'; then \
         git -C /root/ws/PX4-Autopilot/platforms/nuttx/NuttX/nuttx tag -f nuttx-11.0.0; \
     fi; \
-    find /root/ws/PX4-Autopilot/src/modules/mavlink/mavlink/pymavlink -name '*.py' \
-        -exec sed -i -e '/from future import standard_library/d' -e '/standard_library\.install_aliases()/d' {} +; \
     bash -lc 'source /opt/ros/jazzy/setup.bash && cd /root/ws/PX4-Autopilot && DONT_RUN=1 make px4_sitl_default'; \
     test -x /root/ws/PX4-Autopilot/build/px4_sitl_default/bin/px4; \
     rm -rf /root/ws/PX4-Autopilot/.git
