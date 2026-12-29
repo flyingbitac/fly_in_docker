@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ROS 2 Jazzy + Gazebo Harmonic + PX4 SITL v1.16.2 environment setup
+# ROS 2 Jazzy + Gazebo Harmonic + PX4 SITL v1.18.0 environment setup
 
 if [ -f /opt/ros/jazzy/setup.bash ] && [ -z "${ROS_DISTRO:-}" ]; then
     # shellcheck disable=SC1091

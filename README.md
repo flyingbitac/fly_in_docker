@@ -38,7 +38,7 @@ python fly_in_docker/docker.py build
 The utility manages both **ROS 1 (Noetic, `--ros 1`, default)** and **ROS 2 (Jazzy, `--ros 2`)** image definitions under `dockerfiles/`:
 
 - **ROS 1 (`--ros 1`, default)**: `dockerfiles/Dockerfile.v1.1`, `dockerfiles/Dockerfile.v1.1-gpu`, `dockerfiles/Dockerfile.arm64.v1.1` (built via `docker-compose.yml` / `docker-compose.arm64.yml` as `deathhorn/onboard_env:deploy-v1.1`, `deploy-v1.1-gpu`, `deploy-arm64-v1.1`).
-- **ROS 2 (`--ros 2`)**: `dockerfiles/Dockerfile.jazzy` (x86_64 Ubuntu 24.04 + ROS 2 Jazzy + Gazebo Harmonic + PX4 `v1.16.2` SITL + `MicroXRCEAgent v2.4.2` + `px4_msgs release/1.16` + prebuilt `kalibr_ros2` in `/opt/kalibr_ws/install`, built as `deploy-jazzy:latest`) and `dockerfiles/Dockerfile.arm64.jazzy` (minimal arm64 real-flight image with default `ROS_DOMAIN_ID=0` matching `UXRCE_DDS_DOM_ID=0`, with RKNN + `MicroXRCEAgent` + `px4_msgs` + prebuilt `kalibr_ros2` in `/opt/kalibr_ws/install`, built as `deploy-arm64-jazzy:latest`).
+- **ROS 2 (`--ros 2`)**: `dockerfiles/Dockerfile.jazzy` (x86_64 Ubuntu 24.04 + ROS 2 Jazzy + Gazebo Harmonic + PX4 `v1.18.0` SITL + `MicroXRCEAgent v2.4.2` + `px4_msgs release/1.18` + prebuilt `kalibr_ros2` in `/opt/kalibr_ws/install`, built as `deploy-jazzy:latest`) and `dockerfiles/Dockerfile.arm64.jazzy` (minimal arm64 real-flight image with default `ROS_DOMAIN_ID=0` matching `UXRCE_DDS_DOM_ID=0`, with RKNN + `MicroXRCEAgent` + `px4_msgs release/1.18` + prebuilt `kalibr_ros2` in `/opt/kalibr_ws/install`, built as `deploy-arm64-jazzy:latest`).
 
 ```bash
 # ROS 1 (default, --ros 1)
