@@ -152,7 +152,7 @@ class ContainerInterface:
         xauth = Path("~/.Xauthority").expanduser()
         if xauth.is_file():
             self.mount_volume(source=xauth, target=Path("/root/.Xauthority"))
-        self.mount_volume(source=self.work_dir.joinpath("ros_log"), target=Path("/root/.ros/log"))
+        self.mount_volume(source=self.work_dir / "outputs" / "ros_log", target=Path("/root/.ros/log"))
 
         if self.ros_version == 1:
             if not self.arm64:
@@ -302,7 +302,6 @@ class ContainerInterface:
         )
 
     def mount_args(self) -> List[str]:
-        os.makedirs(self.work_dir.joinpath("ros_log"), exist_ok=True)
         args: List[str] = []
         for mount in self.mounted_volumes:
             spec = f"type={mount['type']},source={mount['source']},target={mount['target']}"
